@@ -889,6 +889,62 @@ describe('Batch 2: Email state guards, atomic claims, inbound idempotency & pixe
     expect(confirm.status).toBe(200);
   });
 
+  it('requeues stale SENDING claims so a crashed dispatch is retried', async () => {
+    const { req, db } = makeTestHarness();
+    const { generated } = await seedGeneratedContact(req, 'Stale Claim Co', 'staleclaim.ae');
+    const email = generated.messages.find((m) => m.channel === 'EMAIL' && m.step === 'INITIAL');
+
+    await req(`/api/messages/${email.id}/approve-email`, { method: 'POST' });
+    await db
+      .prepare('UPDATE messages SET scheduled_send_at = ? WHERE id = ?')
+      .bind(new Date(Date.now() - 60_000).toISOString(), email.id)
+      .run();
+
+    const first = await req('/api/internal/outbound-due', {
+      headers: { Authorization: 'Bearer test-internal-key' },
+    });
+    expect((await first.json()).due).toHaveLength(1);
+
+    const stale = new Date(Date.now() - 40 * 60 * 1000).toISOString();
+    await db
+      .prepare('UPDATE messages SET claimed_at = ? WHERE id = ?')
+      .bind(stale, email.id)
+      .run();
+
+    const retry = await req('/api/internal/outbound-due', {
+      headers: { Authorization: 'Bearer test-internal-key' },
+    });
+    const retryData = await retry.json();
+    expect(retryData.due).toHaveLength(1);
+    expect(retryData.due[0].id).toBe(email.id);
+    expect(retryData.due[0].claimed_at).not.toBe(stale);
+  });
+
+  it('assigns an active account when a queued message has none', async () => {
+    const { req, db } = makeTestHarness();
+    const { generated } = await seedGeneratedContact(req, 'No Account Co', 'noaccount.ae');
+    const email = generated.messages.find((m) => m.channel === 'EMAIL' && m.step === 'INITIAL');
+
+    await req(`/api/messages/${email.id}/approve-email`, { method: 'POST' });
+    await db
+      .prepare(
+        "UPDATE messages SET sender_account_id = NULL, scheduled_send_at = ? WHERE id = ?"
+      )
+      .bind(new Date(Date.now() - 60_000).toISOString(), email.id)
+      .run();
+
+    const activeRow = await db
+      .prepare('SELECT id FROM sender_accounts WHERE active = 1 ORDER BY id LIMIT 1')
+      .first();
+
+    const res = await req('/api/internal/outbound-due', {
+      headers: { Authorization: 'Bearer test-internal-key' },
+    });
+    const data = await res.json();
+    expect(data.due).toHaveLength(1);
+    expect(data.due[0].sender_account_id).toBe(activeRow.id);
+  });
+
   it('does not count pixel hits before sent_at or outside SENT/OPENED status', async () => {
     const { req } = makeTestHarness();
     const { company, generated } = await seedGeneratedContact(req, 'Pixel Guard Co', 'pixelguard.ae');

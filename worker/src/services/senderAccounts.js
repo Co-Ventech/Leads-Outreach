@@ -87,6 +87,19 @@ export async function daemonAccounts(db, env) {
   return accounts
     .filter((account) => Number(account.active) === 1)
     .map((account) => {
+      if (account.provider === 'GMAIL_API') {
+        return {
+          id: account.id,
+          provider: 'GMAIL_API',
+          from_email: env.GMAIL_FROM_EMAIL || account.from_email,
+          from_name: env.GMAIL_FROM_NAME || account.from_name,
+          gmail_client_id: env.GMAIL_CLIENT_ID || '',
+          gmail_client_secret: env.GMAIL_CLIENT_SECRET || '',
+          gmail_refresh_token: env.GMAIL_REFRESH_TOKEN || '',
+          daily_cap: Number(account.daily_cap || 15),
+          verify_requested: Number(account.verify_requested) === 1,
+        };
+      }
       if (account.provider === 'HOSTINGER_API') {
         return {
           id: account.id,

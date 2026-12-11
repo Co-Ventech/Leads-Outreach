@@ -122,6 +122,19 @@ export function createInternalRouter() {
     const settings = await getAppSettings(c.env.DB, c.env);
     const dailyCap = Number(settings.daily_send_cap || 30);
     const lsaPaused = String(settings.lsa_paused).toLowerCase() === 'true';
+
+    // Requeue stale claims: a daemon may crash or a provider may error between
+    // claim and confirmation. Without this a message stays SENDING forever and
+    // is never retried. 30 minutes is well beyond one dispatch cycle.
+    const staleCutoff = new Date(now.getTime() - 30 * 60 * 1000).toISOString();
+    await c.env.DB.prepare(
+      `UPDATE messages
+       SET status = 'QUEUED', claimed_at = NULL
+       WHERE status = 'SENDING' AND claimed_at IS NOT NULL AND claimed_at < ?`
+    )
+      .bind(staleCutoff)
+      .run();
+
     const { results: accountRows } = await c.env.DB.prepare(
       'SELECT id, daily_cap, active FROM sender_accounts'
     ).all();
@@ -169,8 +182,17 @@ export function createInternalRouter() {
     const claimToken = now.toISOString();
     const claimedIds = [];
     const accountHeld = [];
+    const claimedAccount = new Map();
+    // Messages without an assigned account fall back to the first active
+    // account instead of the old hardcoded (now paused) gmail account.
+    const fallbackAccountId =
+      (accountRows || []).find((row) => Number(row.active) === 1)?.id || null;
     for (const candidate of candidates || []) {
-      const accountId = candidate.sender_account_id || 'gmail';
+      const accountId = candidate.sender_account_id || fallbackAccountId;
+      if (!accountId) {
+        accountHeld.push({ id: candidate.id, account_id: null, reason: 'no_active_account' });
+        continue;
+      }
       const account = accountCaps.get(accountId) || { cap: 15, active: true };
       if (!account.active || (accountCounts.get(accountId) || 0) >= account.cap) {
         accountHeld.push({ id: candidate.id, account_id: accountId, reason: !account.active ? 'account_paused' : 'account_cap_reached' });
@@ -199,6 +221,7 @@ export function createInternalRouter() {
       }
       if (Number(claimResult?.meta?.changes || 0) > 0) {
         claimedIds.push(candidate.id);
+        claimedAccount.set(candidate.id, accountId);
         accountCounts.set(accountId, (accountCounts.get(accountId) || 0) + 1);
       }
     }
@@ -223,8 +246,12 @@ export function createInternalRouter() {
       !(String(settings.lsa_live_batch_approved).toLowerCase() === 'true');
     const testInbox = settings.smtp_user || c.env.SMTP_USER || '';
     const due = (results || []).map((row) => {
-      if (!row.is_flat_lead || !flatDryRun || !testInbox) return row;
-      return { ...row, to_email: testInbox, to_name: `${row.to_name || 'Lead'} (DRY RUN)` };
+      const accountId = claimedAccount.get(row.id) || row.sender_account_id || null;
+      const base = accountId && accountId !== row.sender_account_id
+        ? { ...row, sender_account_id: accountId }
+        : row;
+      if (!row.is_flat_lead || !flatDryRun || !testInbox) return base;
+      return { ...base, to_email: testInbox, to_name: `${row.to_name || 'Lead'} (DRY RUN)` };
     });
 
     return c.json({

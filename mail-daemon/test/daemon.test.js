@@ -386,3 +386,44 @@ describe('Batch 3: Dynamic mail config pickup', () => {
     expect(fallback.smtp.pass).toBe('env-pass');
   });
 });
+
+describe('Batch 3: per-message failure isolation', () => {
+  it('keeps sending the rest of the batch when one send fails', async () => {
+    const transport = {
+      sendMail: vi
+        .fn()
+        .mockRejectedValueOnce(new Error('550 relay denied'))
+        .mockResolvedValueOnce({ messageId: '<ok-2@test>' }),
+    };
+    const due = [
+      { id: 'msg-1', to_email: 'a@example.com', subject: 'One', body: 'one' },
+      { id: 'msg-2', to_email: 'b@example.com', subject: 'Two', body: 'two' },
+    ];
+    const fetchMock = vi.fn(async (url, opts) => {
+      if (url.endsWith('/api/internal/outbound-due')) {
+        return { ok: true, json: async () => ({ due }) };
+      }
+      if (url.endsWith('/api/internal/outbound-sent')) {
+        const payload = JSON.parse(opts.body);
+        return { ok: payload.message_id === 'msg-2', json: async () => ({ ok: true }) };
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    const sent = await processDueEmailsOnce({
+      workerApiUrl: 'http://localhost:8787',
+      internalKey: 'secret-key',
+      publicWorkerUrl: 'http://localhost:8787',
+      transport,
+      fetchImpl: fetchMock,
+      minDelayMs: 0,
+      maxDelayMs: 0,
+      sleepFn: async () => {},
+    });
+
+    expect(sent.map((item) => item.message_id)).toEqual(['msg-2']);
+    expect(sent.failures).toHaveLength(1);
+    expect(sent.failures[0].message_id).toBe('msg-1');
+    expect(transport.sendMail).toHaveBeenCalledTimes(2);
+  });
+});
