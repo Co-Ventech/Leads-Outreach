@@ -453,7 +453,7 @@ export function LsaLeadsPage({ onOpenCompany, onCountsChanged }) {
                   <div>
                     <div className="text-xs font-semibold text-zinc-200">{account.label}</div>
                     <div className="text-[11px] text-zinc-500">
-                      {account.from_email} · {account.provider === 'HOSTINGER_API' ? 'Hostinger API' : 'SMTP'}
+                      {account.from_email} · {account.provider === 'HOSTINGER_API' ? 'Hostinger API' : account.provider === 'GMAIL_API' ? 'Gmail API' : 'SMTP'}
                     </div>
                   </div>
                   <span

@@ -212,7 +212,7 @@ export function createLocalD1(DatabaseCtor, dbPath = ':memory:') {
   sqlite.exec(`CREATE TABLE IF NOT EXISTS sender_accounts (
     id TEXT PRIMARY KEY,
     label TEXT NOT NULL,
-    provider TEXT NOT NULL CHECK (provider IN ('SMTP','HOSTINGER_API')),
+    provider TEXT NOT NULL CHECK (provider IN ('SMTP','HOSTINGER_API','GMAIL_API')),
     from_email TEXT NOT NULL,
     from_name TEXT,
     daily_cap INTEGER NOT NULL DEFAULT 15,

@@ -565,7 +565,7 @@ export function SettingsPage({ onBack }) {
                     <div>
                       <div className="text-xs font-semibold text-slate-100">{account.label}</div>
                       <div className="text-[11px] text-slate-500">
-                        {account.from_email} · {account.provider === 'HOSTINGER_API' ? 'Hostinger API' : 'SMTP'}
+                        {account.from_email} · {account.provider === 'HOSTINGER_API' ? 'Hostinger API' : account.provider === 'GMAIL_API' ? 'Gmail API' : 'SMTP'}
                       </div>
                     </div>
                     <span
