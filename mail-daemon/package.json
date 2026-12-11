@@ -1,0 +1,23 @@
+{
+  "name": "coventech-mail-daemon",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "node src/index.js",
+    "start": "node src/index.js",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "coventech-leads-tracker": "file:..",
+    "dotenv": "^16.4.7",
+    "imapflow": "^1.0.175",
+    "mailparser": "^3.7.2",
+    "nodemailer": "^6.10.0"
+  },
+  "devDependencies": {
+    "vitest": "^3.0.8"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

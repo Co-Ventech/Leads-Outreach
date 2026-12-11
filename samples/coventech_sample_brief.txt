@@ -1,0 +1,15 @@
+Company: Emirates Mobility AI
+Website: https://emiratesmobility.ae
+Sector: Automotive Tech
+Location: Dubai, UAE
+Company Phone: +97148889900
+Tier: Tier 1
+Arabic: الإمارات للتنقل الذكي
+Signal: Autonomous Fleet Telemetry Rollout
+Angle: Embedded QA & Edge AI Testing
+Contact: Samir Haddad
+Role: Director of Autonomy
+Email: samir@emiratesmobility.ae
+LinkedIn: https://linkedin.com/in/samir-haddad
+Personal Phone: +971529991122
+Notes: Evaluating third-party QA partners in Q1.

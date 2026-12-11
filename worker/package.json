@@ -1,0 +1,29 @@
+{
+  "name": "coventech-worker",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "node --env-file-if-exists=../.env src/local-server.js",
+    "dev:worker": "node --env-file-if-exists=../.env src/local-server.js",
+    "dev:wrangler": "wrangler dev --env-file ../.env",
+    "deploy": "wrangler deploy",
+    "db:migrate:local": "wrangler d1 migrations apply coventech-leads-db --local",
+    "prisma:generate": "prisma generate",
+    "reset:leads": "node src/scripts/reset-leads.js",
+    "seed:lsa": "node src/scripts/seed-lsa.js",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@prisma/adapter-d1": "^6.19.0",
+    "@prisma/client": "^6.19.0",
+    "coventech-leads-tracker": "file:..",
+    "hono": "^4.7.4"
+  },
+  "devDependencies": {
+    "@hono/node-server": "^1.13.8",
+    "better-sqlite3": "^11.8.1",
+    "prisma": "^6.19.0",
+    "vitest": "^3.0.8",
+    "wrangler": "^4.0.0"
+  }
+}

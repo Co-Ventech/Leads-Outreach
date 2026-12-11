@@ -1,0 +1,17 @@
+{
+  "name": "coventech-leads-tracker",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev:worker": "npm --prefix worker run dev",
+    "dev:frontend": "npm --prefix frontend run dev",
+    "dev:daemon": "npm --prefix mail-daemon run dev",
+    "test:worker": "npm --prefix worker test",
+    "test:daemon": "npm --prefix mail-daemon test",
+    "test": "npm --prefix worker test && npm --prefix mail-daemon test",
+    "build:frontend": "npm --prefix frontend run build",
+    "deploy:worker": "npm --prefix worker run deploy",
+    "generate:samples": "node samples/generate_samples.js",
+    "cleanup:data": "node scripts/cleanup-data.js"
+  }
+}

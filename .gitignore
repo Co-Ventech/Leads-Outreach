@@ -1,0 +1,36 @@
+# Secrets — never commit
+.env
+.env.local
+.dev.vars
+
+# Node
+node_modules/
+npm-debug.log*
+
+# Builds
+frontend/dist/
+worker/.wrangler/
+.wrangler/
+
+# Local data
+*.db
+*.db-journal
+*.sqlite
+worker/leads-backup-*.json
+worker/remote-backup-*.sql
+*.log
+
+# Lead data exports (not source code)
+files/
+LSA_Merged_Contacts.csv
+merged_all_6_leads.csv
+samples/*.csv
+samples/*.xlsx
+samples/*.json
+WhatsApp Unknown*/
+
+# Editor / OS
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

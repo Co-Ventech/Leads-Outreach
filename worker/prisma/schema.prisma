@@ -1,0 +1,113 @@
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["driverAdapters"]
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = "file:./local.db"
+}
+
+model Company {
+  id             String    @id @default(uuid())
+  company_name   String
+  website        String?
+  sector         String
+  sub_sector     String?
+  location_raw   String?
+  region_bucket  String    @default("UNCLASSIFIED")
+  company_phone  String?
+  tier           String?
+  signal_or_why  String?
+  angle          String?
+  arabic_name    String?
+  custom_context String    @default("{}")
+  pipeline_stage String    @default("NEW_LEADS")
+  current_cycle  Int       @default(1)
+  pip_note       String?
+  closed_outcome String?
+  missing_fields_log String @default("[]")
+  import_status  String    @default("COMPLETE")
+  created_at     DateTime  @default(now())
+  updated_at     DateTime  @updatedAt
+  contacts       Contact[]
+  messages       Message[]
+
+  @@index([website])
+  @@index([company_name])
+  @@index([pipeline_stage])
+  @@index([region_bucket])
+  @@map("companies")
+}
+
+model Contact {
+  id                 String    @id @default(uuid())
+  company_id         String
+  persona_slot       Int
+  persona_label      String?
+  full_name          String?
+  role_title         String?
+  email              String?
+  linkedin_url       String?
+  personal_phone     String?
+  has_email          Boolean   @default(false)
+  has_linkedin       Boolean   @default(false)
+  has_personal_phone Boolean   @default(false)
+  company            Company   @relation(fields: [company_id], references: [id], onDelete: Cascade)
+  messages           Message[]
+
+  @@unique([company_id, persona_slot])
+  @@map("contacts")
+}
+
+model Message {
+  id                 String         @id @default(uuid())
+  company_id         String
+  contact_id         String
+  cycle_number       Int            @default(1)
+  channel            String
+  direction          String
+  step               String
+  status             String         @default("DRAFT")
+  subject            String?
+  body               String
+  secondary_body     String?
+  custom_prompt_used String?
+  smtp_message_id    String?        @unique
+  scheduled_send_at  DateTime?
+  claimed_at         DateTime?
+  open_count         Int            @default(0)
+  last_opened_at     DateTime?
+  sent_at            DateTime?
+  replied_at         DateTime?
+  read_at            DateTime?
+  created_at         DateTime       @default(now())
+  company            Company        @relation(fields: [company_id], references: [id], onDelete: Cascade)
+  contact            Contact        @relation(fields: [contact_id], references: [id], onDelete: Cascade)
+  events             MessageEvent[]
+
+  @@index([company_id, contact_id, cycle_number])
+  @@index([status, scheduled_send_at])
+  @@map("messages")
+}
+
+model MessageEvent {
+  id          String   @id @default(uuid())
+  message_id  String
+  event_type  String
+  ip_address  String?
+  user_agent  String?
+  raw_payload String?
+  created_at  DateTime @default(now())
+  message     Message  @relation(fields: [message_id], references: [id], onDelete: Cascade)
+
+  @@map("message_events")
+}
+
+model AppSetting {
+  key        String   @id
+  value      String
+  updated_at DateTime @updatedAt
+
+  @@map("app_settings")
+}
