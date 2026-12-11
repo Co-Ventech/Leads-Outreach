@@ -8,7 +8,6 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "coventech-leads-tracker": "file:..",
     "dotenv": "^16.4.7",
     "imapflow": "^1.0.175",
     "mailparser": "^3.7.2",
