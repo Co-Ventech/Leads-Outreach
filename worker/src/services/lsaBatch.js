@@ -163,10 +163,14 @@ async function generateNextFollowUps(db, settings, { active, capacity, limit }) 
   for (const row of rows) {
     if (used >= limit) break;
     if (seenContacts.has(row.contact_id)) continue;
-    const accountId = row.sender_account_id || 'gmail';
-    const account = active.find((item) => item.id === accountId);
+    const accountId = row.sender_account_id || active[0]?.id || null;
+    const account = accountId ? active.find((item) => item.id === accountId) : null;
     if (!account) {
-      followUps.held.push({ contact_id: row.contact_id, account_id: accountId, reason: 'account_paused' });
+      followUps.held.push({
+        contact_id: row.contact_id,
+        account_id: accountId,
+        reason: accountId ? 'account_paused' : 'no_active_account',
+      });
       continue;
     }
     if ((capacity.get(accountId) || 0) <= 0) {
