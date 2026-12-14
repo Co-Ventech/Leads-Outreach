@@ -238,6 +238,55 @@ describe('Batch 2: SMTP readiness, cap/jitter, header sanitization & IMAP unmatc
     expect(client.messageFlagsAdd.mock.calls[0][1]).toEqual(['\\Seen']);
     expect(onLog.mock.calls.some(([line]) => String(line).includes('left unseen'))).toBe(true);
   });
+
+  it('does not rely on unseen mail and advances the UID cursor', async () => {
+    const matchRaw = [
+      'From: Matched <matched@example.com>',
+      'To: outreach@example.com',
+      'Subject: Re: Hello',
+      'Message-ID: <reply-seen@example.com>',
+      'Content-Type: text/plain; charset=utf-8',
+      '',
+      'Already read in Gmail',
+    ].join('\r\n');
+    const searches = [];
+    const client = {
+      getMailboxLock: vi.fn(async () => ({ release: vi.fn() })),
+      search: vi.fn(async (query) => {
+        searches.push(query);
+        return query.uid ? [] : [201];
+      }),
+      fetchOne: vi.fn(async () => ({ source: Buffer.from(matchRaw) })),
+      messageFlagsAdd: vi.fn(async () => {}),
+    };
+    const state = { lastUid: 0 };
+    const fetchImpl = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ ok: true, matched: true }),
+    }));
+
+    await syncUnseenEmails({
+      client,
+      workerApiUrl: 'http://localhost:8787',
+      internalKey: 'k',
+      fetchImpl,
+      onLog: vi.fn(),
+      state,
+    });
+    expect(searches[0].seen).toBeUndefined();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(state.lastUid).toBe(201);
+
+    await syncUnseenEmails({
+      client,
+      workerApiUrl: 'http://localhost:8787',
+      internalKey: 'k',
+      fetchImpl,
+      onLog: vi.fn(),
+      state,
+    });
+    expect(searches[1].uid).toBe('202:*');
+  });
 });
 
 describe('Batch 3: Dynamic mail config pickup', () => {

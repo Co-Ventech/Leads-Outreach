@@ -45,9 +45,10 @@ export async function forwardInboundReply({ workerApiUrl, internalKey, payload, 
 }
 
 /**
- * Synchronize unseen INBOX messages. Only mark a message \Seen when the Worker
- * confirms the reply was matched; unmatched messages stay unseen so they are not
- * silently swallowed.
+ * Synchronize INBOX messages. We deliberately do NOT filter on \Seen: opening a
+ * reply in Gmail/Outlook before the next poll marks it read, and an unseen-only
+ * search would then silently miss it. The Worker dedupes by message id, and
+ * `state.lastUid` keeps each poll incremental.
  */
 export async function syncUnseenEmails({
   client,
@@ -56,16 +57,39 @@ export async function syncUnseenEmails({
   fetchImpl = fetch,
   onLog = console.log,
   warnedUnmatched = new Set(),
+  state = { lastUid: 0 },
 }) {
   const lock = await client.getMailboxLock('INBOX');
   try {
-    const uids = await client.search({ seen: false });
-    for (const uid of uids) {
+    let uids;
+    if (state.lastUid > 0) {
+      uids = await client.search({ uid: `${state.lastUid + 1}:*` });
+    } else {
+      // First run / reconnect: bounded lookback so replies read before this
+      // process started are still picked up.
+      const since = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+      uids = await client.search({ since });
+    }
+
+    let highest = state.lastUid;
+    for (const uid of (uids || []).slice().sort((a, b) => a - b)) {
+      if (uid <= state.lastUid) continue;
       const msg = await client.fetchOne(uid, { source: true, uid: true });
-      if (!msg?.source) continue;
+      if (!msg?.source) {
+        highest = Math.max(highest, uid);
+        continue;
+      }
+
+      let payload;
+      try {
+        payload = await parseInboundEmail(msg.source);
+      } catch (err) {
+        onLog(`[IMAP] Failed to parse inbound message uid=${uid}: ${err.message}`);
+        highest = Math.max(highest, uid);
+        continue;
+      }
 
       try {
-        const payload = await parseInboundEmail(msg.source);
         const result = await forwardInboundReply({
           workerApiUrl,
           internalKey,
@@ -83,10 +107,15 @@ export async function syncUnseenEmails({
             }`
           );
         }
+        highest = Math.max(highest, uid);
       } catch (err) {
-        onLog(`[IMAP] Failed to process inbound message uid=${uid}: ${err.message}`);
+        // Stop here so this message is retried on the next poll instead of
+        // being skipped permanently.
+        onLog(`[IMAP] Failed to forward inbound message uid=${uid}: ${err.message}`);
+        break;
       }
     }
+    state.lastUid = highest;
   } finally {
     lock.release();
   }
@@ -117,6 +146,7 @@ export async function startImapWatcher({
   let reconnectAttempt = 0;
   let wakeClose = null;
   const warnedUnmatched = new Set();
+  const syncState = { lastUid: 0 };
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -130,6 +160,7 @@ export async function startImapWatcher({
         internalKey,
         onLog,
         warnedUnmatched,
+        state: syncState,
       });
     } catch (err) {
       onLog('[IMAP] Sync error:', err.message);
