@@ -436,7 +436,7 @@ export function LsaLeadsPage({ onOpenCompany, onCountsChanged }) {
       {(data.accounts || []).length > 0 && (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           {data.accounts.map((account) => {
-            const pct = account.daily_cap ? Math.min(100, Math.round((account.sent_24h / account.daily_cap) * 100)) : 0;
+            const pct = account.daily_cap ? Math.min(100, Math.round(((account.sent_today || 0) / account.daily_cap) * 100)) : 0;
             const hasError = Boolean(account.last_error);
             return (
               <div
@@ -470,7 +470,7 @@ export function LsaLeadsPage({ onOpenCompany, onCountsChanged }) {
                 </div>
                 <div className="mt-3 flex items-center justify-between text-[11px] text-zinc-400">
                   <span>
-                    {account.sent_today || 0}/{account.daily_cap} sent today · {account.sent_24h} allocated
+                    {account.sent_today || 0}/{account.daily_cap} sent today
                   </span>
                   {account.held > 0 && <span className="text-amber-300">{account.held} held</span>}
                 </div>
