@@ -67,11 +67,29 @@ export async function accountDeliveredCounts(db, now = new Date()) {
   return new Map((results || []).map((row) => [row.account_id, Number(row.cnt || 0)]));
 }
 
+/**
+ * All-time confirmed sends per account, so the UI can show the same cumulative
+ * number the provider's Sent folder shows.
+ */
+export async function accountDeliveredTotalCounts(db) {
+  const { results } = await db
+    .prepare(
+      `SELECT COALESCE(sender_account_id, 'gmail') AS account_id, COUNT(*) AS cnt
+       FROM messages
+       WHERE channel = 'EMAIL' AND direction = 'OUTBOUND'
+         AND status IN ('SENT', 'OPENED', 'REPLIED')
+       GROUP BY COALESCE(sender_account_id, 'gmail')`
+    )
+    .all();
+  return new Map((results || []).map((row) => [row.account_id, Number(row.cnt || 0)]));
+}
+
 export async function listSenderAccountsWithCounts(db, now = new Date()) {
-  const [accounts, counts, deliveredCounts] = await Promise.all([
+  const [accounts, counts, deliveredCounts, totalCounts] = await Promise.all([
     listSenderAccounts(db),
     accountSendCounts(db, now),
     accountDeliveredCounts(db, now),
+    accountDeliveredTotalCounts(db),
   ]);
   return accounts.map((account) => ({
     ...account,
@@ -80,8 +98,9 @@ export async function listSenderAccountsWithCounts(db, now = new Date()) {
     // Allocated today: queued + sending + already sent. Used for assignment so
     // the CRM never queues more than the account can send.
     sent_24h: counts.get(account.id) || 0,
-    // Exact confirmed sends today. This is the number shown in the UI.
+    // Exact confirmed sends today and all-time. These are the numbers shown.
     sent_today: deliveredCounts.get(account.id) || 0,
+    sent_total: totalCounts.get(account.id) || 0,
     configured:
       account.provider === 'HOSTINGER_API'
         ? Boolean(process.env.HOSTINGER_MAIL_API_TOKEN || globalThis.__envHostingerToken)
