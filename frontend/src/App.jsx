@@ -13,7 +13,7 @@ import { NotificationsModal } from './components/NotificationsModal.jsx';
 import { NewCompanyModal, StagePromptModal } from './components/StagePromptModal.jsx';
 import { LsaLeadsPage } from './components/LsaLeadsPage.jsx';
 import { applyTheme, getInitialTheme } from './lib/theme.js';
-import { exportCompaniesCsv } from './lib/csv.js';
+import { exportCompaniesCsv, exportLsaLeadsCsv } from './lib/csv.js';
 
 function LoginScreen({ onLogin, busy, error }) {
   const [username, setUsername] = useState('admin');
@@ -402,7 +402,18 @@ export default function App() {
             setShowNotifications(true);
           }}
           onOpenImport={() => setShowImport(true)}
-          onExport={() => exportCompaniesCsv(companies)}
+          onExport={async () => {
+            if (activeNav === 'lsa') {
+              try {
+                const res = await api.lsaLeads({});
+                exportLsaLeadsCsv(res.leads || []);
+              } catch (err) {
+                console.error('LSA export failed:', err.message);
+              }
+              return;
+            }
+            exportCompaniesCsv(companies);
+          }}
           onOpenNewCompany={() => setShowNewCompany(true)}
           onLogout={auth.authRequired ? handleLogout : undefined}
         />

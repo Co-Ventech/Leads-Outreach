@@ -19,7 +19,11 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 
 const workerApiUrl = process.env.WORKER_API_URL || 'http://localhost:8787';
-const internalKey = process.env.INTERNAL_WORKER_KEY || 'coventech-internal-daemon-key';
+const internalKey = process.env.INTERNAL_WORKER_KEY || '';
+if (!internalKey) {
+  console.error('[Mail Daemon] INTERNAL_WORKER_KEY is required; refusing to start without it.');
+  process.exit(1);
+}
 const publicWorkerUrl = process.env.PUBLIC_WORKER_URL || workerApiUrl;
 const pollIntervalMs = Number(process.env.POLL_INTERVAL_MS || 5000);
 const fallbackPollMs = Number(process.env.IMAP_FALLBACK_POLL_MS || 15000);

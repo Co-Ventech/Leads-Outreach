@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { getAppSettings } from '../db/client.js';
 import { daemonAccounts, accountSentCounts } from '../services/senderAccounts.js';
 import { queueSlackReplyNotification } from '../services/slack.js';
+import { timingSafeEqualString } from '../utils/secureCompare.js';
 import {
   STEP_OFFSET_DAYS,
   addDaysWindow,
@@ -12,11 +13,12 @@ import {
 export function createInternalRouter() {
   const app = new Hono();
 
-  // Internal Bearer key auth middleware
+  // Internal Bearer key auth middleware. Fail closed when the secret is not
+  // configured; never fall back to a value from source control.
   app.use('*', async (c, next) => {
-    const expectedKey = c.env.INTERNAL_WORKER_KEY || 'coventech-internal-daemon-key';
+    const expectedKey = c.env.INTERNAL_WORKER_KEY || '';
     const authHeader = c.req.header('authorization') || '';
-    if (authHeader !== `Bearer ${expectedKey}`) {
+    if (!expectedKey || !timingSafeEqualString(authHeader, `Bearer ${expectedKey}`)) {
       return c.json({ error: 'Unauthorized internal daemon request' }, 401);
     }
     await next();
@@ -59,6 +61,7 @@ export function createInternalRouter() {
     const minDelay = readSetting('min_delay_sec', 'MIN_DELAY_SEC', '60');
     const maxDelay = readSetting('max_delay_sec', 'MAX_DELAY_SEC', '120');
 
+    c.header('Cache-Control', 'no-store');
     return c.json({
       smtp_host: smtpHost.value,
       smtp_port: smtpPort.value,

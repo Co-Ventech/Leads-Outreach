@@ -41,6 +41,9 @@ function makeTestHarness() {
     GEMINI_API_KEY: '',
     DEFAULT_GEMINI_MODEL: 'gemini-flash-lite-latest',
     ADMIN_AUTH_REQUIRED: 'false',
+    ADMIN_USERNAME: 'admin',
+    ADMIN_PASSWORD: 'coventech-admin',
+    ADMIN_TOKEN: 'test-admin-token',
     PUBLIC_WORKER_URL: 'https://crm.example.test',
     NOTIFICATION_QUEUE: {
       send: async (body) => {
@@ -1146,6 +1149,8 @@ describe('Batch 3: Mail config bridge, secret masking & admin session auth', () 
     const { req, env } = makeTestHarness();
     env.ADMIN_AUTH_REQUIRED = 'true';
     env.ADMIN_TOKEN = 'batch3-admin-token';
+    env.ADMIN_USERNAME = 'admin';
+    env.ADMIN_PASSWORD = 'coventech-admin';
 
     const noToken = await req('/api/auth/session');
     expect(noToken.status).toBe(401);
@@ -1184,6 +1189,25 @@ describe('Batch 3: Mail config bridge, secret masking & admin session auth', () 
     const body = await res.json();
     expect(body.authenticated).toBe(true);
     expect(body.authRequired).toBe(false);
+  });
+
+  it('refuses login when admin credentials are not configured', async () => {
+    const { req, env } = makeTestHarness();
+    env.ADMIN_PASSWORD = '';
+    const res = await req('/api/auth/login', {
+      method: 'POST',
+      body: { username: 'admin', password: 'coventech-admin' },
+    });
+    expect(res.status).toBe(503);
+  });
+
+  it('rejects internal daemon requests when the key is not configured', async () => {
+    const { req, env } = makeTestHarness();
+    env.INTERNAL_WORKER_KEY = '';
+    const res = await req('/api/internal/mail-config', {
+      headers: { Authorization: 'Bearer test-internal-key' },
+    });
+    expect(res.status).toBe(401);
   });
 });
 

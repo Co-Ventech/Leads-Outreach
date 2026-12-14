@@ -3,7 +3,6 @@ import {
   CalendarClock,
   CheckCircle2,
   Clock3,
-  Download,
   Loader2,
   Mail,
   Megaphone,
@@ -17,7 +16,6 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../lib/api.js';
-import { exportLsaLeadsCsv } from '../lib/csv.js';
 import { LeadDetailModal } from './LeadDetailModal.jsx';
 import { StatusGuide } from './StatusGuide.jsx';
 
@@ -231,15 +229,6 @@ export function LsaLeadsPage({ onOpenCompany, onCountsChanged }) {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {data.live_approved ? (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-300">
-              <CheckCircle2 className="h-3.5 w-3.5" /> Live approved
-            </span>
-          ) : (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-300">
-              <TriangleAlert className="h-3.5 w-3.5" /> Dry run
-            </span>
-          )}
           {data.paused && (
             <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-[11px] font-medium text-rose-300">
               <TriangleAlert className="h-3.5 w-3.5" /> Paused
@@ -271,13 +260,6 @@ export function LsaLeadsPage({ onOpenCompany, onCountsChanged }) {
               <PauseCircle className="h-3.5 w-3.5" />
             )}
             {data.paused ? 'Resume' : 'Pause'}
-          </button>
-          <button
-            type="button"
-            onClick={() => exportLsaLeadsCsv(data.leads)}
-            className="flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
-          >
-            <Download className="h-3.5 w-3.5" /> Export CSV
           </button>
           <button
             type="button"
@@ -379,19 +361,9 @@ export function LsaLeadsPage({ onOpenCompany, onCountsChanged }) {
       )}
 
       {data.paused && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">
-          <div>
-            <strong>LSA is paused.</strong> Daily generation is stopped and queued emails will not
-            send until you resume. Nothing is lost.
-          </div>
-          <button
-            type="button"
-            onClick={handleTogglePause}
-            disabled={Boolean(busy)}
-            className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
-          >
-            Resume LSA
-          </button>
+        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">
+          <strong>LSA is paused.</strong> Daily generation is stopped and queued emails will not
+          send until you resume. Nothing is lost.
         </div>
       )}
 

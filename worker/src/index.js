@@ -17,6 +17,7 @@ import {
   deliverSlackNotification,
   requeuePendingSlackNotifications,
 } from './services/slack.js';
+import { timingSafeEqualString } from './utils/secureCompare.js';
 
 const DEFAULT_CORS_ORIGINS = ['http://localhost:5173', 'http://127.0.0.1:5173'];
 
@@ -72,9 +73,9 @@ export function createApp() {
     }
 
     if (String(c.env.ADMIN_AUTH_REQUIRED || '').toLowerCase() === 'true') {
-      const expectedToken = c.env.ADMIN_TOKEN || 'coventech-local-session-token';
+      const expectedToken = c.env.ADMIN_TOKEN || '';
       const auth = c.req.header('authorization') || '';
-      if (auth !== `Bearer ${expectedToken}`) {
+      if (!expectedToken || !timingSafeEqualString(auth, `Bearer ${expectedToken}`)) {
         return c.json({ error: 'Authentication required' }, 401);
       }
     }
