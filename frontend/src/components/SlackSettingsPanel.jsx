@@ -43,6 +43,11 @@ function StatusLine({ status }) {
   );
 }
 
+function withSavedChannel(list, id, name) {
+  if (!id || list.some((channel) => channel.id === id)) return list;
+  return [{ id, name: name || id, is_private: true }, ...list];
+}
+
 export function SlackSettingsPanel() {
   const [status, setStatus] = useState(null);
   const [token, setToken] = useState('');
@@ -64,7 +69,6 @@ export function SlackSettingsPanel() {
   const loadChannels = async () => {
     try {
       const res = await api.getSlackChannels();
-      setChannels(res.channels || []);
       return res.channels || [];
     } catch (err) {
       setError(err.message);
@@ -74,9 +78,10 @@ export function SlackSettingsPanel() {
 
   useEffect(() => {
     loadStatus()
-      .then((res) => {
-        if (res?.token_configured) return loadChannels();
-        return null;
+      .then(async (res) => {
+        if (!res?.token_configured) return;
+        const list = await loadChannels();
+        setChannels(withSavedChannel(list, res.channel_id, res.channel_name));
       })
       .catch((err) => setError(err.message));
   }, []);
@@ -89,8 +94,9 @@ export function SlackSettingsPanel() {
       await api.updateSlackSettings({ bot_token: token });
       setToken('');
       setMessage('Slack token saved. Loading channels…');
-      await loadStatus();
-      await loadChannels();
+      const status = await loadStatus();
+      const list = await loadChannels();
+      setChannels(withSavedChannel(list, status.channel_id, status.channel_name));
     } catch (err) {
       setError(err.message);
     } finally {
