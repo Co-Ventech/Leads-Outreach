@@ -20,6 +20,7 @@ import {
   splitTemplateOutput,
 } from '../src/utils/gemini.js';
 import { stripQuotedReply } from '../src/utils/replyParser.js';
+import { buildSlackReplyPayload, deliverSlackNotification } from '../src/services/slack.js';
 import { computeNextWarmupSlot } from '../src/utils/warmup.js';
 import {
   addDaysWindow,
@@ -33,12 +34,19 @@ import { prepareLsaBatch } from '../src/services/lsaBatch.js';
 function makeTestHarness() {
   const db = createLocalD1(Database, ':memory:');
   const app = createApp();
+  const queuedNotifications = [];
   const env = {
     DB: db,
     INTERNAL_WORKER_KEY: 'test-internal-key',
     GEMINI_API_KEY: '',
     DEFAULT_GEMINI_MODEL: 'gemini-flash-lite-latest',
     ADMIN_AUTH_REQUIRED: 'false',
+    PUBLIC_WORKER_URL: 'https://crm.example.test',
+    NOTIFICATION_QUEUE: {
+      send: async (body) => {
+        queuedNotifications.push(body);
+      },
+    },
   };
 
   const req = (path, opts = {}) => {
@@ -56,7 +64,7 @@ function makeTestHarness() {
     );
   };
 
-  return { db, app, env, req };
+  return { db, app, env, req, queuedNotifications };
 }
 
 describe('Phase 1: Domain normalization, Region classification & Multi-format N-Persona Ingestion', () => {
@@ -2070,5 +2078,184 @@ describe('Batch 11: Deferred follow-up generation', () => {
     const fu3 = await db.prepare("SELECT * FROM messages WHERE step = 'FU_3D'").first();
     expect(fu3.status).toBe('QUEUED');
     expect(String(fu3.body).length).toBeGreaterThan(50);
+  });
+});
+
+describe('Slack reply notifications', () => {
+  async function enableSlack(db, { token = 'xoxb-test', channel = 'C123' } = {}) {
+    const now = new Date().toISOString();
+    for (const [key, value] of [
+      ['slack_enabled', 'true'],
+      ['slack_bot_token', token],
+      ['slack_channel_id', channel],
+      ['slack_channel_name', 'leads'],
+    ]) {
+      await db
+        .prepare(
+          `INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+        )
+        .bind(key, value, now)
+        .run();
+    }
+  }
+
+  async function seedSlackContact(req, name, website) {
+    await req('/api/ingest/commit', {
+      method: 'POST',
+      body: {
+        rows: [
+          {
+            company_name: name,
+            website,
+            sector: 'Technology',
+            contact_1_name: 'Slack Contact',
+            contact_1_email: `lead@${website}`,
+            contact_1_mobile: '+971507776655',
+          },
+        ],
+      },
+    });
+    const list = await (await req('/api/companies')).json();
+    const company = list.companies[0];
+    const contact = company.contacts[0];
+    const generated = await (
+      await req(`/api/contacts/${contact.id}/generate-sequence`, { method: 'POST', body: {} })
+    ).json();
+    return { company, contact, generated };
+  }
+
+  async function seedReply(req) {
+    const { company, generated } = await seedSlackContact(req, 'Slack Lead Co', 'slacklead.ae');
+    const email = generated.messages.find((m) => m.channel === 'EMAIL' && m.step === 'INITIAL');
+    await req(`/api/messages/${email.id}/approve-email`, { method: 'POST' });
+    await req('/api/internal/outbound-sent', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer test-internal-key' },
+      body: { message_id: email.id, smtp_message_id: '<out-slack@test>' },
+    });
+    const res = await req('/api/internal/inbound-reply', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer test-internal-key' },
+      body: {
+        from_email: 'lead@slacklead.ae',
+        subject: 'Re: Slack Lead Co',
+        body: 'Yes please, book a call.\n\nOn Mon, someone wrote:\n> old text',
+        in_reply_to: '<out-slack@test>',
+        inbound_message_id: '<in-slack-1@test>',
+      },
+    });
+    const data = await res.json();
+    return { company, email, replyId: data.reply_message_id };
+  }
+
+  it('queues exactly one notification per inbound reply (duplicates ignored)', async () => {
+    const { db, req, queuedNotifications } = makeTestHarness();
+    await enableSlack(db);
+    const { replyId } = await seedReply(req);
+
+    expect(queuedNotifications).toHaveLength(1);
+    const row = await db
+      .prepare('SELECT * FROM slack_notifications WHERE message_id = ?')
+      .bind(replyId)
+      .first();
+    expect(row.status).toBe('pending');
+    expect(row.channel_id).toBe('C123');
+
+    const again = await req('/api/internal/inbound-reply', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer test-internal-key' },
+      body: {
+        from_email: 'lead@slacklead.ae',
+        subject: 'Re: Slack Lead Co',
+        body: 'Yes please, book a call.',
+        in_reply_to: '<out-slack@test>',
+        inbound_message_id: '<in-slack-1@test>',
+      },
+    });
+    expect((await again.json()).duplicate).toBe(true);
+    expect(queuedNotifications).toHaveLength(1);
+    const count = await db.prepare('SELECT COUNT(*) c FROM slack_notifications').first();
+    expect(count.c).toBe(1);
+  });
+
+  it('does not queue when Slack is disabled', async () => {
+    const { db, req, queuedNotifications } = makeTestHarness();
+    await seedReply(req);
+    expect(queuedNotifications).toHaveLength(0);
+    const count = await db.prepare('SELECT COUNT(*) c FROM slack_notifications').first();
+    expect(count.c).toBe(0);
+  });
+
+  it('delivers, marks sent, and does not resend', async () => {
+    const { db, req, env } = makeTestHarness();
+    await enableSlack(db);
+    const { replyId } = await seedReply(req);
+    const row = await db
+      .prepare('SELECT id FROM slack_notifications WHERE message_id = ?')
+      .bind(replyId)
+      .first();
+
+    const calls = [];
+    const fetchImpl = async (url, opts) => {
+      calls.push({ url, body: JSON.parse(opts.body) });
+      return { ok: true, json: async () => ({ ok: true, ts: '111.222' }) };
+    };
+    const result = await deliverSlackNotification(env, row.id, { fetchImpl });
+    expect(result.ok).toBe(true);
+    expect(calls[0].url).toContain('/chat.postMessage');
+    expect(calls[0].body.channel).toBe('C123');
+    const after = await db.prepare('SELECT * FROM slack_notifications WHERE id = ?').bind(row.id).first();
+    expect(after.status).toBe('sent');
+    expect(after.slack_ts).toBe('111.222');
+    expect(after.sent_at).toBeTruthy();
+
+    const again = await deliverSlackNotification(env, row.id, { fetchImpl });
+    expect(again.skipped).toBe('already_sent');
+    expect(calls).toHaveLength(1);
+  });
+
+  it('retries failed deliveries and gives up after five attempts', async () => {
+    const { db, req, env } = makeTestHarness();
+    await enableSlack(db);
+    const { replyId } = await seedReply(req);
+    const row = await db
+      .prepare('SELECT id FROM slack_notifications WHERE message_id = ?')
+      .bind(replyId)
+      .first();
+
+    const fetchImpl = async () => ({
+      ok: true,
+      json: async () => ({ ok: false, error: 'channel_not_found' }),
+    });
+    let last;
+    for (let i = 0; i < 5; i += 1) {
+      last = await deliverSlackNotification(env, row.id, { fetchImpl });
+    }
+    expect(last.retry).toBe(false);
+    expect(last.attempts).toBe(5);
+    const after = await db.prepare('SELECT * FROM slack_notifications WHERE id = ?').bind(row.id).first();
+    expect(after.status).toBe('failed');
+    expect(after.last_error).toContain('channel_not_found');
+  });
+
+  it('builds a payload with lead, inbox, subject, reply and CRM link', () => {
+    const payload = buildSlackReplyPayload({
+      lead: { name: 'Jane Lead', email: 'jane@acme.test' },
+      reply: {
+        subject: 'Re: Hello',
+        body: 'Sounds good.\n\nOn Mon, X wrote:\n> quoted',
+        replied_at: '2026-12-14T11:00:00Z',
+      },
+      receivingEmail: 'zubair@co-ventech.com',
+      profileUrl: 'https://crm.example.test/?company=co-1',
+    });
+    const flat = JSON.stringify(payload);
+    expect(flat).toContain('Jane Lead');
+    expect(flat).toContain('jane@acme.test');
+    expect(flat).toContain('zubair@co-ventech.com');
+    expect(flat).toContain('Sounds good.');
+    expect(flat).not.toContain('quoted');
+    expect(flat).toContain('https://crm.example.test/?company=co-1');
   });
 });

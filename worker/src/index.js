@@ -11,7 +11,12 @@ import { createHealthRouter } from './routes/health.js';
 import { createNotificationsRouter } from './routes/notifications.js';
 import { createLsaRouter } from './routes/lsa.js';
 import { createSenderAccountsRouter } from './routes/senderAccounts.js';
+import { createSlackRouter } from './routes/slack.js';
 import { prepareLsaBatch } from './services/lsaBatch.js';
+import {
+  deliverSlackNotification,
+  requeuePendingSlackNotifications,
+} from './services/slack.js';
 
 const DEFAULT_CORS_ORIGINS = ['http://localhost:5173', 'http://127.0.0.1:5173'];
 
@@ -81,6 +86,7 @@ export function createApp() {
   app.route('/api/companies', createCompaniesRouter());
   app.route('/api/contacts', createContactsRouter());
   app.route('/api/notifications', createNotificationsRouter());
+  app.route('/api/slack', createSlackRouter());
   app.route('/api/lsa', createLsaRouter());
   app.route('/api/sender-accounts', createSenderAccountsRouter());
   app.route('/api', createDraftsRouter());
@@ -93,14 +99,32 @@ const app = createApp();
 export default {
   fetch: app.fetch,
   async queue(batch, env) {
-    // Queue consumer processes scheduled warm-up notifications or logs queued batch metrics
+    if (batch.queue === 'coventech-notifications') {
+      for (const msg of batch.messages) {
+        const result = await deliverSlackNotification(env, msg.body?.notification_id).catch(
+          (err) => ({ ok: false, retry: true, error: err.message })
+        );
+        if (result.retry) {
+          const attempt = Number(result.attempts || msg.attempts || 1);
+          msg.retry({ delaySeconds: Math.min(900, 30 * 2 ** Math.min(attempt, 5)) });
+        } else {
+          msg.ack();
+        }
+      }
+      return;
+    }
+    // Queue retained for scheduled warm-up notifications.
     for (const msg of batch.messages) {
       msg.ack();
     }
-    void env;
   },
   async scheduled(event, env) {
     void event;
     await prepareLsaBatch(env.DB, env);
+    try {
+      await requeuePendingSlackNotifications(env);
+    } catch (err) {
+      console.error('[Slack] requeue sweep failed:', err.message);
+    }
   },
 };

@@ -73,6 +73,11 @@ const DEFAULT_SETTINGS = {
   lsa_start_date: '2026-12-14',
   lsa_campaign_completed_at: '',
   lsa_batch_size: '30',
+  slack_enabled: 'false',
+  slack_channel_id: '',
+  slack_channel_name: '',
+  slack_bot_token: '',
+  slack_connected_at: '',
 };
 
 /**
@@ -232,6 +237,18 @@ export function createLocalD1(DatabaseCtor, dbPath = ':memory:') {
     VALUES
     ('gmail', 'Zubair — Gmail', 'SMTP', 'zubair@co-ventech.com', 'Zubair', 15, 1),
     ('hostinger', 'Brendon — Hostinger', 'HOSTINGER_API', 'brendon.cadell@co-ventech.us', 'Brendon Cadell', 15, 1);`);
+  sqlite.exec(`CREATE TABLE IF NOT EXISTS slack_notifications (
+    id TEXT PRIMARY KEY,
+    message_id TEXT NOT NULL UNIQUE,
+    channel_id TEXT,
+    status TEXT NOT NULL DEFAULT 'pending',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    slack_ts TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    sent_at TEXT
+  );`);
 
   return {
     _sqlite: sqlite,
@@ -341,6 +358,7 @@ const SETTINGS_ENV_FALLBACKS = {
   daily_send_cap: 'DAILY_SEND_CAP',
   min_delay_sec: 'MIN_DELAY_SEC',
   max_delay_sec: 'MAX_DELAY_SEC',
+  slack_bot_token: 'SLACK_BOT_TOKEN',
 };
 
 export async function getAppSettings(db, env = {}) {

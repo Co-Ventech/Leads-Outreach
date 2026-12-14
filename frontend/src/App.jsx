@@ -94,7 +94,9 @@ export default function App() {
   const [loginBusy, setLoginBusy] = useState(false);
   const [loginError, setLoginError] = useState('');
 
-  const [selectedCompanyId, setSelectedCompanyId] = useState(null);
+  const [selectedCompanyId, setSelectedCompanyId] = useState(
+    () => new URLSearchParams(window.location.search).get('company') || null
+  );
   const [selectedContactId, setSelectedContactId] = useState(null);
   const [highlightedReplyId, setHighlightedReplyId] = useState(null);
   const [showImport, setShowImport] = useState(false);

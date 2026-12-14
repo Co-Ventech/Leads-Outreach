@@ -192,4 +192,14 @@ export const api = {
     }),
   testSenderAccount: (id) =>
     request(`/api/sender-accounts/${id}/test`, { method: 'POST' }),
+
+  // Slack reply notifications
+  getSlackStatus: () => request('/api/slack/status'),
+  getSlackChannels: () => request('/api/slack/channels'),
+  updateSlackSettings: (payload) =>
+    request('/api/slack/settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  sendSlackTest: () => request('/api/slack/test', { method: 'POST' }),
 };

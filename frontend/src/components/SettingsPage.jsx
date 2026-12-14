@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeft, CalendarClock, Cpu, Gauge, Mail, Save, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, CalendarClock, Cpu, Gauge, Mail, MessageSquare, Save, ShieldCheck } from 'lucide-react';
 import { api } from '../lib/api.js';
+import { SlackSettingsPanel } from './SlackSettingsPanel.jsx';
 
 const inputClass =
   'w-full rounded-lg border border-slate-700/60 bg-slate-900 px-3 py-2 text-slate-100 focus:border-emerald-500/60 focus:outline-none';
@@ -50,6 +51,7 @@ const TABS = [
   { id: 'prompt', label: 'Prompt & AI', icon: Cpu },
   { id: 'schedule', label: 'Sending Schedule', icon: CalendarClock },
   { id: 'smtp', label: 'SMTP / IMAP', icon: Mail },
+  { id: 'slack', label: 'Slack', icon: MessageSquare },
 ];
 
 const WEEKDAYS = [
@@ -956,6 +958,8 @@ export function SettingsPage({ onBack }) {
             </label>
           </div>
         </section>
+
+        {activeTab === 'slack' ? <SlackSettingsPanel /> : null}
       </form>
     </div>
   );

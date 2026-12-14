@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { getAppSettings } from '../db/client.js';
 import { daemonAccounts, accountSentCounts } from '../services/senderAccounts.js';
+import { queueSlackReplyNotification } from '../services/slack.js';
 import {
   STEP_OFFSET_DAYS,
   addDaysWindow,
@@ -421,8 +422,8 @@ export function createInternalRouter() {
       await c.env.DB.prepare(
         `INSERT INTO messages (
           id, company_id, contact_id, cycle_number, channel, direction, step, status,
-          subject, body, smtp_message_id, replied_at, created_at
-        ) VALUES (?, ?, ?, ?, 'EMAIL', 'INBOUND', 'REPLY', 'REPLIED', ?, ?, ?, ?, ?)`
+          subject, body, smtp_message_id, replied_at, created_at, sender_account_id
+        ) VALUES (?, ?, ?, ?, 'EMAIL', 'INBOUND', 'REPLY', 'REPLIED', ?, ?, ?, ?, ?, ?)`
       )
         .bind(
           replyId,
@@ -433,7 +434,8 @@ export function createInternalRouter() {
           body.body || '',
           inboundMessageId,
           now,
-          now
+          now,
+          parentMsg.sender_account_id || null
         )
         .run();
     } catch (err) {
@@ -483,6 +485,17 @@ export function createInternalRouter() {
         now
       )
       .run();
+
+    // Fire-and-forget Slack notification. A Slack failure must never fail the
+    // reply ingest, so it is enqueued (durable, retried by the queue consumer).
+    const notification = queueSlackReplyNotification(c.env, { replyId }).catch((err) => {
+      console.error('[Slack] enqueue error:', err.message);
+    });
+    try {
+      c.executionCtx.waitUntil(notification);
+    } catch {
+      await notification;
+    }
 
     return c.json({
       ok: true,
