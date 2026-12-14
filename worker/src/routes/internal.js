@@ -123,6 +123,8 @@ export function createInternalRouter() {
   app.get('/outbound-due', async (c) => {
     const now = new Date();
     const today = now.toISOString().slice(0, 10);
+    const dayStart = `${today}T00:00:00.000Z`;
+    const dayEnd = new Date(new Date(dayStart).getTime() + 24 * 60 * 60 * 1000).toISOString();
     const settings = await getAppSettings(c.env.DB, c.env);
     const dailyCap = Number(settings.daily_send_cap || 30);
     const lsaPaused = String(settings.lsa_paused).toLowerCase() === 'true';
@@ -150,9 +152,9 @@ export function createInternalRouter() {
     const sentTodayRow = await c.env.DB.prepare(
       `SELECT COUNT(*) as cnt FROM messages
        WHERE channel = 'EMAIL' AND direction = 'OUTBOUND'
-       AND substr(sent_at, 1, 10) = ?`
+       AND sent_at >= ? AND sent_at < ?`
     )
-      .bind(today)
+      .bind(dayStart, dayEnd)
       .first();
 
     const sentToday = Number(sentTodayRow?.cnt || 0);

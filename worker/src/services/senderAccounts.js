@@ -13,36 +13,45 @@ export async function listSenderAccounts(db) {
   return results || [];
 }
 
+export function utcDayBounds(now = new Date()) {
+  const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  const end = new Date(start.getTime() + DAY_MS);
+  return { start: start.toISOString(), end: end.toISOString() };
+}
+
 export async function accountSentCounts(db, now = new Date()) {
-  const today = now.toISOString().slice(0, 10);
+  const { start, end } = utcDayBounds(now);
   const { results } = await db
     .prepare(
       `SELECT COALESCE(sender_account_id, 'gmail') AS account_id, COUNT(*) AS cnt
        FROM messages
        WHERE channel = 'EMAIL' AND direction = 'OUTBOUND'
          AND (
-           (status IN ('SENT', 'OPENED', 'REPLIED') AND substr(sent_at, 1, 10) = ?) OR
-           (status = 'SENDING' AND substr(claimed_at, 1, 10) = ?)
+           (status IN ('SENT', 'OPENED', 'REPLIED') AND sent_at >= ? AND sent_at < ?) OR
+           (status = 'SENDING' AND claimed_at >= ? AND claimed_at < ?)
          )
        GROUP BY COALESCE(sender_account_id, 'gmail')`
     )
-    .bind(today, today)
+    .bind(start, end, start, end)
     .all();
   return new Map((results || []).map((row) => [row.account_id, Number(row.cnt || 0)]));
 }
 
 export async function accountSendCounts(db, now = new Date()) {
-  const today = now.toISOString().slice(0, 10);
+  const { start, end } = utcDayBounds(now);
   const { results } = await db
     .prepare(
       `SELECT COALESCE(sender_account_id, 'gmail') AS account_id, COUNT(*) AS cnt
        FROM messages
        WHERE channel = 'EMAIL' AND direction = 'OUTBOUND'
          AND status IN ('QUEUED', 'SENDING', 'SENT', 'OPENED', 'REPLIED')
-         AND (substr(sent_at, 1, 10) = ? OR substr(scheduled_send_at, 1, 10) = ?)
+         AND (
+           (sent_at >= ? AND sent_at < ?) OR
+           (scheduled_send_at >= ? AND scheduled_send_at < ?)
+         )
        GROUP BY COALESCE(sender_account_id, 'gmail')`
     )
-    .bind(today, today)
+    .bind(start, end, start, end)
     .all();
   return new Map((results || []).map((row) => [row.account_id, Number(row.cnt || 0)]));
 }
@@ -52,17 +61,17 @@ export async function accountSendCounts(db, now = new Date()) {
  * statuses it later becomes). Queued and in-flight messages are not counted.
  */
 export async function accountDeliveredCounts(db, now = new Date()) {
-  const today = now.toISOString().slice(0, 10);
+  const { start, end } = utcDayBounds(now);
   const { results } = await db
     .prepare(
       `SELECT COALESCE(sender_account_id, 'gmail') AS account_id, COUNT(*) AS cnt
        FROM messages
        WHERE channel = 'EMAIL' AND direction = 'OUTBOUND'
          AND status IN ('SENT', 'OPENED', 'REPLIED')
-         AND substr(sent_at, 1, 10) = ?
+         AND sent_at >= ? AND sent_at < ?
        GROUP BY COALESCE(sender_account_id, 'gmail')`
     )
-    .bind(today)
+    .bind(start, end)
     .all();
   return new Map((results || []).map((row) => [row.account_id, Number(row.cnt || 0)]));
 }

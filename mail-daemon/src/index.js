@@ -25,11 +25,12 @@ if (!internalKey) {
   process.exit(1);
 }
 const publicWorkerUrl = process.env.PUBLIC_WORKER_URL || workerApiUrl;
-const pollIntervalMs = Number(process.env.POLL_INTERVAL_MS || 5000);
+const pollIntervalMs = Number(process.env.POLL_INTERVAL_MS || 60000);
 const fallbackPollMs = Number(process.env.IMAP_FALLBACK_POLL_MS || 15000);
 const imapReconnectBaseMs = Number(process.env.IMAP_RECONNECT_BASE_MS || 1000);
 const imapReconnectMaxMs = Number(process.env.IMAP_RECONNECT_MAX_MS || 60000);
 const hostingerPollMs = Number(process.env.HOSTINGER_POLL_MS || 60000);
+const configRefreshMs = Number(process.env.CONFIG_REFRESH_MS || 300000);
 
 let currentConfig = configFromEnv(process.env);
 let transports = new Map();
@@ -178,7 +179,8 @@ const runSmtpLoop = async () => {
   if (smtpCycleRunning) return;
   smtpCycleRunning = true;
   try {
-    await refreshConfig();
+    // Config is refreshed on its own slower timer. Fetching it on every poll
+    // was a major source of D1 row reads on the free tier.
     const activeConfig = currentConfig;
     const smtpAccounts = (activeConfig.accounts || []).filter((a) => a.provider === 'SMTP');
     const dispatchAccounts = (activeConfig.accounts || []).filter((a) =>
@@ -273,7 +275,7 @@ runSmtpLoop();
 const smtpTimer = setInterval(runSmtpLoop, pollIntervalMs);
 const configTimer = setInterval(() => {
   refreshConfig().catch((err) => console.error('[Mail Daemon] Config timer error:', err.message));
-}, pollIntervalMs);
+}, configRefreshMs);
 const hostingerTimer = setInterval(() => {
   pollHostingerReplies().catch(() => {});
 }, hostingerPollMs);
