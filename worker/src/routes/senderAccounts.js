@@ -11,6 +11,7 @@ function safeAccount(account, env) {
     daily_cap: account.daily_cap,
     active: account.active,
     sent_24h: account.sent_24h,
+    sent_today: account.sent_today || 0,
     last_verified_at: account.last_verified_at || null,
     last_error: account.last_error || null,
     verify_requested: Boolean(account.verify_requested),

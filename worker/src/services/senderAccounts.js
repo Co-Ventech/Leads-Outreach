@@ -48,12 +48,20 @@ export async function accountSendCounts(db, now = new Date()) {
 }
 
 export async function listSenderAccountsWithCounts(db, now = new Date()) {
-  const [accounts, counts] = await Promise.all([listSenderAccounts(db), accountSendCounts(db, now)]);
+  const [accounts, counts, sentCounts] = await Promise.all([
+    listSenderAccounts(db),
+    accountSendCounts(db, now),
+    accountSentCounts(db, now),
+  ]);
   return accounts.map((account) => ({
     ...account,
     active: Number(account.active) === 1,
     daily_cap: Number(account.daily_cap || 15),
+    // Allocated today: queued + sending + already sent. Used for assignment so
+    // the CRM never queues more than the account can send.
     sent_24h: counts.get(account.id) || 0,
+    // Actually sent today (SENT/OPENED/REPLIED + in-flight SENDING).
+    sent_today: sentCounts.get(account.id) || 0,
     configured:
       account.provider === 'HOSTINGER_API'
         ? Boolean(process.env.HOSTINGER_MAIL_API_TOKEN || globalThis.__envHostingerToken)

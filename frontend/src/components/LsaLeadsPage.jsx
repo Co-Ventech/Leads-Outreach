@@ -470,7 +470,7 @@ export function LsaLeadsPage({ onOpenCompany, onCountsChanged }) {
                 </div>
                 <div className="mt-3 flex items-center justify-between text-[11px] text-zinc-400">
                   <span>
-                    {account.sent_24h}/{account.daily_cap} sent in 24h
+                    {account.sent_today || 0}/{account.daily_cap} sent today · {account.sent_24h} allocated
                   </span>
                   {account.held > 0 && <span className="text-amber-300">{account.held} held</span>}
                 </div>

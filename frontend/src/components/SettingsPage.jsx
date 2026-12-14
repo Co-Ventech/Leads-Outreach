@@ -623,7 +623,7 @@ export function SettingsPage({ onBack }) {
 
                   <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
                     <span>
-                      {account.sent_24h}/{account.daily_cap} sent in 24h
+                      {account.sent_today || 0}/{account.daily_cap} sent today · {account.sent_24h} allocated
                     </span>
                     <button
                       type="button"
