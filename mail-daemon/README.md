@@ -37,7 +37,8 @@ HTTP and must not be given a public port.
    | `WORKER_API_URL` | Deployed worker URL, e.g. `https://coventech-leads-worker.hrm-payroll-app.workers.dev` |
    | `PUBLIC_WORKER_URL` | Same public URL, used for the tracking pixel |
    | `INTERNAL_WORKER_KEY` | Must match the worker secret |
-   | `POLL_INTERVAL_MS` | Outbound poll interval (default 5000) |
+   | `POLL_INTERVAL_MS` | Outbound poll interval (default 120000). Keep it slow: each poll reads D1. |
+   | `CONFIG_REFRESH_MS` | Worker config refresh interval (default 300000) |
    | `HOSTINGER_POLL_MS` | Hostinger reply poll interval (default 60000) |
    | `MIN_SEND_DELAY_MS`, `MAX_SEND_DELAY_MS` | Per-send jitter (default 60000–120000) |
 

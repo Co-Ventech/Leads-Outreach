@@ -25,7 +25,7 @@ if (!internalKey) {
   process.exit(1);
 }
 const publicWorkerUrl = process.env.PUBLIC_WORKER_URL || workerApiUrl;
-const pollIntervalMs = Number(process.env.POLL_INTERVAL_MS || 60000);
+const pollIntervalMs = Number(process.env.POLL_INTERVAL_MS || 120000);
 const fallbackPollMs = Number(process.env.IMAP_FALLBACK_POLL_MS || 15000);
 const imapReconnectBaseMs = Number(process.env.IMAP_RECONNECT_BASE_MS || 1000);
 const imapReconnectMaxMs = Number(process.env.IMAP_RECONNECT_MAX_MS || 60000);

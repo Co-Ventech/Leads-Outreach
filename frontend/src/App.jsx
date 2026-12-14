@@ -311,12 +311,21 @@ export default function App() {
   useEffect(() => {
     if (auth.loading || (auth.authRequired && !auth.authenticated)) return;
     loadNotifications();
-    const timer = setInterval(loadNotifications, 5000);
+    // Slack is the real-time channel; the in-app bell only needs a slow poll.
+    // Skip polling while the tab is hidden to avoid burning D1 row reads.
+    const timer = setInterval(() => {
+      if (!document.hidden) loadNotifications();
+    }, 60000);
     const onFocus = () => loadNotifications();
+    const onVisibility = () => {
+      if (!document.hidden) loadNotifications();
+    };
     window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       clearInterval(timer);
       window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [auth.loading, auth.authRequired, auth.authenticated]);
 
