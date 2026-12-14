@@ -17,9 +17,7 @@ function safeAccount(account, env) {
     configured:
       account.provider === 'HOSTINGER_API'
         ? Boolean(env.HOSTINGER_MAIL_API_TOKEN)
-        : account.provider === 'GMAIL_API'
-          ? Boolean(env.GMAIL_CLIENT_ID && env.GMAIL_CLIENT_SECRET && env.GMAIL_REFRESH_TOKEN)
-          : true,
+        : true,
   };
 }
 

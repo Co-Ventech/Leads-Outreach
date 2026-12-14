@@ -149,14 +149,6 @@ export function mergeMailConfig(remote = {}, fallback = configFromEnv()) {
             resourceId: account.mailbox_resource_id || '',
           }
         : null,
-    gmail:
-      account.provider === 'GMAIL_API'
-        ? {
-            clientId: account.gmail_client_id || '',
-            clientSecret: account.gmail_client_secret || '',
-            refreshToken: account.gmail_refresh_token || '',
-          }
-        : null,
   });
 
   const remoteAccounts = Array.isArray(remote.accounts) ? remote.accounts : [];

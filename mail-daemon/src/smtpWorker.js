@@ -1,6 +1,5 @@
 import nodemailer from 'nodemailer';
 import { sendHostingerEmail } from './hostingerApi.js';
-import { sendGmailEmail } from './gmailApi.js';
 
 /**
  * Build HTML body with the 1x1 tracking pixel injected.
@@ -113,17 +112,7 @@ export async function processDueEmailsOnce({
     // A single provider error must not abort the rest of the batch. The message
     // stays claimed and is requeued by the Worker after the stale-claim window.
     try {
-      if (account?.provider === 'GMAIL_API') {
-        const result = await sendGmailEmail({
-          account,
-          to: toEmail,
-          toName: safeToName,
-          subject: safeSubject || 'Following up',
-          text: msg.body,
-          html,
-        });
-        smtpMessageId = result?.messageId || `<${msg.id}@gmail.local>`;
-      } else if (account?.provider === 'HOSTINGER_API') {
+      if (account?.provider === 'HOSTINGER_API') {
         const result = await sendHostingerEmail({
           account,
           to: toEmail,

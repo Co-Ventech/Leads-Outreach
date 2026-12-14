@@ -9,11 +9,6 @@ import {
   getHostingerText,
 } from './hostingerApi.js';
 import {
-  verifyGmailAccount,
-  listGmailInbox,
-  markGmailRead,
-} from './gmailApi.js';
-import {
   configFromEnv,
   fetchMailConfig,
   imapConnectionKey,
@@ -31,7 +26,6 @@ const fallbackPollMs = Number(process.env.IMAP_FALLBACK_POLL_MS || 15000);
 const imapReconnectBaseMs = Number(process.env.IMAP_RECONNECT_BASE_MS || 1000);
 const imapReconnectMaxMs = Number(process.env.IMAP_RECONNECT_MAX_MS || 60000);
 const hostingerPollMs = Number(process.env.HOSTINGER_POLL_MS || 60000);
-const gmailPollMs = Number(process.env.GMAIL_POLL_MS || 60000);
 
 let currentConfig = configFromEnv(process.env);
 let transports = new Map();
@@ -76,20 +70,12 @@ async function reportStatus(account, ok, error = null) {
 
 async function verifyAccount(account) {
   const key = `${account.id}:${account.provider}:${
-    account.provider === 'HOSTINGER_API'
-      ? account.hostinger?.resourceId
-      : account.provider === 'GMAIL_API'
-        ? account.fromEmail
-        : account.smtp?.user
+    account.provider === 'HOSTINGER_API' ? account.hostinger?.resourceId : account.smtp?.user
   }`;
   if (verifiedKeys.has(key) && !account.verifyRequested) return;
   try {
     if (account.provider === 'HOSTINGER_API') {
       const result = await verifyHostingerAccount(account);
-      await reportStatus(account, result.ok, result.error || null);
-      if (result.ok) verifiedKeys.add(key);
-    } else if (account.provider === 'GMAIL_API') {
-      const result = await verifyGmailAccount(account);
       await reportStatus(account, result.ok, result.error || null);
       if (result.ok) verifiedKeys.add(key);
     } else {
@@ -192,7 +178,7 @@ const runSmtpLoop = async () => {
     const activeConfig = currentConfig;
     const smtpAccounts = (activeConfig.accounts || []).filter((a) => a.provider === 'SMTP');
     const dispatchAccounts = (activeConfig.accounts || []).filter((a) =>
-      ['SMTP', 'HOSTINGER_API', 'GMAIL_API'].includes(a.provider)
+      ['SMTP', 'HOSTINGER_API'].includes(a.provider)
     );
     if (!dispatchAccounts.length && !isSmtpConfigured(activeConfig)) {
       if (!smtpWarningLogged) {
@@ -272,72 +258,11 @@ async function pollHostingerReplies() {
   }
 }
 
-let gmailCycleRunning = false;
-const gmailSeen = new Set();
-const gmailWarned = new Set();
-
-async function pollGmailReplies() {
-  if (gmailCycleRunning) return;
-  gmailCycleRunning = true;
-  try {
-    const accounts = (currentConfig.accounts || []).filter(
-      (account) => account.provider === 'GMAIL_API' && account.gmail?.refreshToken
-    );
-    for (const account of accounts) {
-      const messages = await listGmailInbox({ account, limit: 50 });
-      for (const message of messages) {
-        const key = message.gmailId;
-        if (gmailSeen.has(key)) continue;
-
-        const res = await fetch(`${workerApiUrl.replace(/\/+$/, '')}/api/internal/inbound-reply`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${internalKey}`,
-          },
-          body: JSON.stringify({
-            from_email: message.from_email,
-            subject: message.subject,
-            body: message.body,
-            smtp_message_id: message.smtp_message_id,
-            inbound_message_id: message.inbound_message_id,
-            in_reply_to: message.in_reply_to,
-            references: message.references,
-            received_at: message.received_at,
-          }),
-        });
-        if (!res.ok) continue;
-
-        const result = await res.json().catch(() => ({}));
-        if (result?.matched === true && result?.ok !== false) {
-          await markGmailRead({ account, gmailId: message.gmailId }).catch((err) => {
-            console.error('[Gmail] Could not mark message read:', err.message);
-          });
-          gmailSeen.add(key);
-        } else if (!gmailWarned.has(key)) {
-          gmailWarned.add(key);
-          console.log(
-            `[Gmail] Unmatched inbound message ${key} left unread: ${
-              result?.reason || 'no matching outbound message'
-            }`
-          );
-        }
-      }
-    }
-  } catch (err) {
-    console.error('[Gmail] Reply poll error:', err.message);
-  } finally {
-    gmailCycleRunning = false;
-  }
-}
-
 await refreshConfig();
 console.log(
   `[Mail Daemon] Started (worker=${workerApiUrl}, accounts=${(currentConfig.accounts || []).length}, smtpConfigured=${isSmtpConfigured(
     currentConfig
-  )}, imapConfigured=${Boolean(currentConfig.imap.host && currentConfig.imap.user)}, gmailApi=${(currentConfig.accounts || []).filter(
-    (a) => a.provider === 'GMAIL_API'
-  ).length})`
+  )}, imapConfigured=${Boolean(currentConfig.imap.host && currentConfig.imap.user)})`
 );
 runSmtpLoop();
 
@@ -348,16 +273,11 @@ const configTimer = setInterval(() => {
 const hostingerTimer = setInterval(() => {
   pollHostingerReplies().catch(() => {});
 }, hostingerPollMs);
-const gmailTimer = setInterval(() => {
-  pollGmailReplies().catch(() => {});
-}, gmailPollMs);
-pollGmailReplies().catch(() => {});
 
 process.on('SIGINT', async () => {
   clearInterval(smtpTimer);
   clearInterval(configTimer);
   clearInterval(hostingerTimer);
-  clearInterval(gmailTimer);
   await imapHandle.stop();
   process.exit(0);
 });
@@ -366,7 +286,6 @@ process.on('SIGTERM', async () => {
   clearInterval(smtpTimer);
   clearInterval(configTimer);
   clearInterval(hostingerTimer);
-  clearInterval(gmailTimer);
   await imapHandle.stop();
   process.exit(0);
 });
