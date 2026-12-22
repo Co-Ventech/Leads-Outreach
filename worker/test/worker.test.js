@@ -2283,3 +2283,524 @@ describe('Slack reply notifications', () => {
     expect(flat).toContain('https://crm.example.test/?company=co-1');
   });
 });
+
+describe('LSA initial email A/B/C experiments', () => {
+  const internal = { Authorization: 'Bearer test-internal-key' };
+
+  function flatRow(n) {
+    return {
+      email: `lsa${n}@acme.com`,
+      fn: `Lead${n}`,
+      ln: 'Owner',
+      phone: '+15550000000',
+      jobtitle: 'Owner',
+      employeecompany: `LSA Co ${n}`,
+      ct: 'Phoenix',
+      st: 'AZ',
+      country: 'US',
+    };
+  }
+
+  async function companies(db, leadType = 'LSA') {
+    return (
+      await db
+        .prepare('SELECT * FROM companies WHERE lead_type = ? ORDER BY company_name ASC')
+        .bind(leadType)
+        .all()
+    ).results;
+  }
+
+  async function createExperiment(req) {
+    const res = await req('/api/experiments', { method: 'POST', body: { lead_type: 'LSA' } });
+    expect(res.status).toBe(201);
+    return (await res.json()).experiment;
+  }
+
+  function insertInitial(db, company, contact, status, extra = {}) {
+    const id = crypto.randomUUID();
+    db.prepare(
+      `INSERT INTO messages (
+        id, company_id, contact_id, cycle_number, channel, direction, step, status,
+        subject, body, created_at, cancelled_at, sent_at, experiment_id, variant_id
+      ) VALUES (?, ?, ?, 1, 'EMAIL', 'OUTBOUND', 'INITIAL', ?, 'S', 'B', ?, ?, ?, ?, ?)`
+    )
+      .bind(
+        id,
+        company.id,
+        contact.id,
+        status,
+        extra.created_at || new Date().toISOString(),
+        extra.cancelled_at || null,
+        extra.sent_at || null,
+        extra.experiment_id || null,
+        extra.variant_id || null
+      )
+      .run();
+    return id;
+  }
+
+  it('tags ingested leads by source so future lead types stay separate', async () => {
+    const { db, req } = makeTestHarness();
+    await req('/api/ingest/commit', {
+      method: 'POST',
+      body: {
+        mode: 'LSA_FLAT',
+        rows: [flatRow(1)],
+      },
+    });
+    await req('/api/ingest/commit', {
+      method: 'POST',
+      body: {
+        rows: [
+          {
+            company_name: 'General Co',
+            website: 'general.example',
+            sector: 'Technology',
+            contact_1_email: 'g@general.example',
+          },
+        ],
+      },
+    });
+    expect((await companies(db, 'LSA')).length).toBe(1);
+    expect((await companies(db, 'GENERAL')).length).toBe(1);
+  });
+
+  it('assigns only eligible LSA leads evenly, idempotently, with guarded states', async () => {
+    const { db, req } = makeTestHarness();
+    await req('/api/ingest/commit', {
+      method: 'POST',
+      body: { mode: 'LSA_FLAT', rows: Array.from({ length: 7 }, (_, i) => flatRow(i + 1)) },
+    });
+    const all = await companies(db);
+    const contacts = (await db.prepare('SELECT * FROM contacts').all()).results;
+    const contactFor = (co) => contacts.find((c) => c.company_id === co.id);
+    // Ineligible states: SENT, OPENED, QUEUED, DRAFT
+    insertInitial(db, all[0], contactFor(all[0]), 'SENT');
+    insertInitial(db, all[1], contactFor(all[1]), 'OPENED');
+    insertInitial(db, all[2], contactFor(all[2]), 'QUEUED');
+    insertInitial(db, all[3], contactFor(all[3]), 'DRAFT');
+
+    const bad = await req('/api/experiments', { method: 'POST', body: { lead_type: 'OTHER' } });
+    expect(bad.status).toBe(400);
+
+    const exp = await createExperiment(req);
+    const draftAssign = await req(`/api/experiments/${exp.id}/assign`, { method: 'POST' });
+    expect(draftAssign.status).toBe(409);
+
+    const started = await (await req(`/api/experiments/${exp.id}/start`, { method: 'POST' })).json();
+    expect(started.assignment.assigned).toBe(3);
+    const again = await req(`/api/experiments/${exp.id}/start`, { method: 'POST' });
+    expect(again.status).toBe(409);
+
+    const rows = (
+      await db
+        .prepare('SELECT variant_id, COUNT(*) AS cnt FROM experiment_assignments GROUP BY variant_id ORDER BY variant_id')
+        .all()
+    ).results;
+    expect(rows.map((r) => Number(r.cnt))).toEqual([1, 1, 1]);
+
+    const repeat = await (await req(`/api/experiments/${exp.id}/assign`, { method: 'POST' })).json();
+    expect(repeat.assignment.assigned).toBe(0);
+    const total = await db.prepare('SELECT COUNT(*) AS c FROM experiment_assignments').first();
+    expect(Number(total.c)).toBe(3);
+
+    await req(`/api/experiments/${exp.id}/complete`, { method: 'POST' });
+    const afterComplete = await req(`/api/experiments/${exp.id}/assign`, { method: 'POST' });
+    expect(afterComplete.status).toBe(409);
+  });
+
+  it('uses the assigned variant for bulk initial emails and leaves follow-ups untouched', async () => {
+    const { db, env, req } = makeTestHarness();
+    await req('/api/ingest/commit', {
+      method: 'POST',
+      body: { mode: 'LSA_FLAT', rows: Array.from({ length: 3 }, (_, i) => flatRow(i + 1)) },
+    });
+    const exp = await createExperiment(req);
+    await req(`/api/experiments/${exp.id}/start`, { method: 'POST' });
+    await req('/api/settings', { method: 'PUT', body: { lsa_paused: 'false', dry_run: 'true' } });
+    const result = await prepareLsaBatch(db, env, { force: true, manual: true });
+    expect(result.prepared_count).toBe(3);
+
+    const initials = (
+      await db.prepare("SELECT * FROM messages WHERE step = 'INITIAL' AND channel = 'EMAIL'").all()
+    ).results;
+    expect(initials).toHaveLength(3);
+    for (const msg of initials) {
+      const assignment = await db
+        .prepare('SELECT * FROM experiment_assignments WHERE lead_id = ?')
+        .bind(msg.company_id)
+        .first();
+      expect(msg.experiment_id).toBe(exp.id);
+      expect(msg.variant_id).toBe(assignment.variant_id);
+      expect(msg.template_version).toBeTruthy();
+    }
+    const byVariant = new Map(
+      (await db.prepare('SELECT * FROM experiment_variants').all()).results.map((v) => [v.id, v])
+    );
+    const vB = [...byVariant.values()].find((v) => v.name === 'B');
+    const vC = [...byVariant.values()].find((v) => v.name === 'C');
+    const msgB = initials.find((m) => m.variant_id === vB.id);
+    const msgC = initials.find((m) => m.variant_id === vC.id);
+    expect(msgB.subject).toBe('Your 2:00 am LSA Messages');
+    expect(msgB.body).toContain('after hours');
+    expect(msgB.body).not.toContain('[Company]');
+    expect(msgB.body).not.toContain('[First Name]');
+    expect(msgC.subject).toBe('You paid for that lead');
+    expect(msgC.body).toContain('You pay Google for every lead');
+
+    const followUps = (
+      await db.prepare("SELECT * FROM messages WHERE step <> 'INITIAL'").all()
+    ).results;
+    expect(followUps.length).toBeGreaterThan(0);
+    expect(followUps.every((m) => !m.experiment_id && !m.variant_id)).toBe(true);
+  });
+
+  it('prepares up to 10 leads per variant per daily run and rolls leftovers over', async () => {
+    const { db, env, req } = makeTestHarness();
+    await req('/api/ingest/commit', {
+      method: 'POST',
+      body: { mode: 'LSA_FLAT', rows: Array.from({ length: 36 }, (_, i) => flatRow(i + 1)) },
+    });
+    const exp = await createExperiment(req);
+    const started = await (await req(`/api/experiments/${exp.id}/start`, { method: 'POST' })).json();
+    expect(started.assignment.assigned).toBe(36);
+    await req('/api/settings', { method: 'PUT', body: { lsa_paused: 'false', dry_run: 'true' } });
+
+    const first = await prepareLsaBatch(db, env, { force: true, manual: true });
+    expect(first.prepared_count).toBe(30);
+    const countByVariant = (
+      await db
+        .prepare(
+          `SELECT ev.name, COUNT(*) AS cnt FROM messages m
+           JOIN experiment_variants ev ON ev.id = m.variant_id
+           WHERE m.step = 'INITIAL' AND m.channel = 'EMAIL'
+           GROUP BY ev.name ORDER BY ev.name`
+        )
+        .all()
+    ).results;
+    expect(countByVariant.map((r) => [r.name, Number(r.cnt)])).toEqual([
+      ['A', 10],
+      ['B', 10],
+      ['C', 10],
+    ]);
+    const initials = (
+      await db.prepare("SELECT company_id, experiment_id FROM messages WHERE step = 'INITIAL' AND channel = 'EMAIL'").all()
+    ).results;
+    expect(initials.every((m) => m.experiment_id === exp.id)).toBe(true);
+
+    // A second run on the same day prepares nothing more (10/variant/day cap).
+    const sameDay = await prepareLsaBatch(db, env, { force: true, manual: true });
+    expect(sameDay.prepared_count).toBe(0);
+
+    // Next day: the first 30 already have messages, so the 6 leftovers (2/variant) roll over.
+    const oldSent = new Date(Date.now() - 2 * 86400000).toISOString();
+    const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+    await db
+      .prepare("UPDATE messages SET status = 'SENT', sent_at = ?, scheduled_send_at = ? WHERE status IN ('QUEUED','DRAFT')")
+      .bind(oldSent, oldSent)
+      .run();
+    await db.prepare('UPDATE companies SET last_prepared_on = ?').bind(yesterday).run();
+    const second = await prepareLsaBatch(db, env, { force: true, manual: true });
+    expect(second.prepared_count).toBe(6);
+  });
+
+  it('applies A/B/C settings to the active experiment and daily batch cap', async () => {
+    const { db, env, req } = makeTestHarness();
+    await req('/api/ingest/commit', {
+      method: 'POST',
+      body: { mode: 'LSA_FLAT', rows: Array.from({ length: 6 }, (_, i) => flatRow(i + 1)) },
+    });
+    const exp = await createExperiment(req);
+    await req(`/api/experiments/${exp.id}/start`, { method: 'POST' });
+    await req('/api/settings', {
+      method: 'PUT',
+      body: {
+        ab_daily_per_variant: '1',
+        ab_variant_b_subject: 'Custom B subject',
+        ab_variant_b_body: 'Hi [First Name], custom B body for [Company].\n\n[Your Name]',
+        ab_variant_c_subject: 'Custom C subject',
+      },
+    });
+    const vB = await db
+      .prepare("SELECT * FROM experiment_variants WHERE experiment_id = ? AND name = 'B'")
+      .bind(exp.id)
+      .first();
+    expect(vB.subject_template).toBe('Custom B subject');
+    expect(vB.body_template).toContain('custom B body');
+    expect(vB.template_version).toBe('v2-after-hours');
+
+    await req('/api/settings', { method: 'PUT', body: { lsa_paused: 'false', dry_run: 'true' } });
+    const run = await prepareLsaBatch(db, env, { force: true, manual: true });
+    expect(run.prepared_count).toBe(3);
+    const bMsg = await db
+      .prepare("SELECT * FROM messages WHERE variant_id = ? AND step = 'INITIAL'")
+      .bind(vB.id)
+      .first();
+    expect(bMsg.subject).toBe('Custom B subject');
+    expect(bMsg.body).toContain('custom B body for LSA Co');
+    expect(bMsg.template_version).toBe('v2-after-hours');
+  });
+
+  it('keeps the variant while paused and holds experiment initial emails from queueing and sending', async () => {
+    const { db, req } = makeTestHarness();
+    await req('/api/ingest/commit', {
+      method: 'POST',
+      body: { mode: 'LSA_FLAT', rows: [flatRow(1), flatRow(2)] },
+    });
+    const exp = await createExperiment(req);
+    await req(`/api/experiments/${exp.id}/start`, { method: 'POST' });
+    const assignment = await db.prepare('SELECT * FROM experiment_assignments LIMIT 1').first();
+    const contact = await db
+      .prepare('SELECT * FROM contacts WHERE company_id = ? LIMIT 1')
+      .bind(assignment.lead_id)
+      .first();
+
+    await req(`/api/experiments/${exp.id}/pause`, { method: 'POST' });
+    const gen = await (
+      await req(`/api/contacts/${contact.id}/generate-sequence`, { method: 'POST', body: {} })
+    ).json();
+    const draft = gen.messages.find((m) => m.channel === 'EMAIL' && m.step === 'INITIAL');
+    expect(draft.variant_id).toBe(assignment.variant_id);
+    expect(draft.experiment_id).toBe(exp.id);
+
+    const held = await req(`/api/messages/${draft.id}/approve-email`, { method: 'POST' });
+    expect(held.status).toBe(200);
+    const stillDraft = await db.prepare('SELECT * FROM messages WHERE id = ?').bind(draft.id).first();
+    expect(stillDraft.status).toBe('DRAFT');
+
+    await req(`/api/experiments/${exp.id}/resume`, { method: 'POST' });
+    const approved = await req(`/api/messages/${draft.id}/approve-email`, { method: 'POST' });
+    expect(approved.status).toBe(200);
+    const queued = await db.prepare('SELECT * FROM messages WHERE id = ?').bind(draft.id).first();
+    expect(queued.status).toBe('QUEUED');
+    const past = new Date(Date.now() - 60000).toISOString();
+    await db.prepare('UPDATE messages SET scheduled_send_at = ? WHERE id = ?').bind(past, draft.id).run();
+    const assignmentAfterQueue = await db
+      .prepare('SELECT initial_send_status FROM experiment_assignments WHERE lead_id = ?')
+      .bind(assignment.lead_id)
+      .first();
+    expect(assignmentAfterQueue.initial_send_status).toBe('QUEUED');
+
+    // Unrelated queued mail is not held by the pause.
+    const otherCo = (await companies(db)).find((c) => c.id !== assignment.lead_id);
+    const otherContact = await db
+      .prepare('SELECT * FROM contacts WHERE company_id = ? LIMIT 1')
+      .bind(otherCo.id)
+      .first();
+    const unrelatedId = crypto.randomUUID();
+    db.prepare(
+      `INSERT INTO messages (id, company_id, contact_id, cycle_number, channel, direction, step, status,
+        subject, body, created_at, scheduled_send_at) VALUES (?, ?, ?, 1, 'EMAIL', 'OUTBOUND', 'INITIAL', 'QUEUED', 'S', 'B', ?, ?)`
+    )
+      .bind(unrelatedId, otherCo.id, otherContact.id, new Date().toISOString(), past)
+      .run();
+
+    await req(`/api/experiments/${exp.id}/pause`, { method: 'POST' });
+    const duePaused = await (await req('/api/internal/outbound-due', { headers: internal })).json();
+    expect(duePaused.due.some((m) => m.id === draft.id)).toBe(false);
+    expect(duePaused.due.some((m) => m.id === unrelatedId)).toBe(true);
+
+    await req(`/api/experiments/${exp.id}/resume`, { method: 'POST' });
+    const dueResumed = await (await req('/api/internal/outbound-due', { headers: internal })).json();
+    expect(dueResumed.due.some((m) => m.id === draft.id)).toBe(true);
+  });
+
+  it('parks a bounced lead (not a reply), cancels follow-ups, and unparks when the email is fixed', async () => {
+    const { db, env, req } = makeTestHarness();
+    await req('/api/ingest/commit', {
+      method: 'POST',
+      body: { mode: 'LSA_FLAT', rows: [flatRow(1)] },
+    });
+    const exp = await createExperiment(req);
+    await req(`/api/experiments/${exp.id}/start`, { method: 'POST' });
+    await req('/api/settings', { method: 'PUT', body: { lsa_paused: 'false', dry_run: 'true' } });
+    await prepareLsaBatch(db, env, { force: true, manual: true });
+    const initial = await db
+      .prepare("SELECT * FROM messages WHERE step = 'INITIAL' AND channel = 'EMAIL'")
+      .first();
+    await db
+      .prepare("UPDATE messages SET status = 'SENT', sent_at = ?, smtp_message_id = '<out-bounce@test>' WHERE id = ?")
+      .bind(new Date().toISOString(), initial.id)
+      .run();
+    const followUps = (
+      await db.prepare("SELECT * FROM messages WHERE step IN ('FU_3D','FU_7D','FU_14D','FU_21D')").all()
+    ).results;
+    expect(followUps.length).toBeGreaterThan(0);
+    expect(followUps.every((m) => m.status === 'DRAFT' && !m.cancelled_at)).toBe(true);
+
+    const bounceRes = await req('/api/internal/inbound-reply', {
+      method: 'POST',
+      headers: internal,
+      body: {
+        from_email: 'mailer-daemon@googlemail.com',
+        subject: 'Delivery Status Notification (Failure)',
+        body: '** Address not found **\nAction: failed\nStatus: 5.1.3\nDiagnostic-Code: smtp; The email account that you tried to reach does not exist.',
+        in_reply_to: '<out-bounce@test>',
+        inbound_message_id: '<dsn-1@test>',
+      },
+    });
+    expect((await bounceRes.json()).bounced).toBe(true);
+
+    const inbound = await db
+      .prepare("SELECT * FROM messages WHERE direction = 'INBOUND' AND smtp_message_id = '<dsn-1@test>'")
+      .first();
+    expect(Number(inbound.is_bounce)).toBe(1);
+    const afterInitial = await db.prepare('SELECT * FROM messages WHERE id = ?').bind(initial.id).first();
+    expect(afterInitial.status).toBe('SENT');
+    const company = await db
+      .prepare('SELECT parked_at, park_reason FROM companies WHERE id = ?')
+      .bind(initial.company_id)
+      .first();
+    expect(company.park_reason).toBe('BOUNCED');
+    expect(company.parked_at).toBeTruthy();
+    const afterFollowUps = (
+      await db.prepare("SELECT * FROM messages WHERE step IN ('FU_3D','FU_7D','FU_14D','FU_21D')").all()
+    ).results;
+    expect(afterFollowUps.every((m) => Boolean(m.cancelled_at))).toBe(true);
+
+    const report = (await (await req(`/api/experiments/${exp.id}`)).json()).experiment;
+    expect(report.variants.find((v) => v.id === initial.variant_id).metrics.unique_replies).toBe(0);
+    const leadsData = await (await req('/api/lsa/leads')).json();
+    const lead = leadsData.leads.find((l) => l.company_id === initial.company_id);
+    expect(lead.status).toBe('Parked');
+    expect(lead.park_reason).toBe('BOUNCED');
+
+    // Fixing the email unparks the lead and releases the bounced initial for retry.
+    const contact = await db
+      .prepare('SELECT * FROM contacts WHERE company_id = ? LIMIT 1')
+      .bind(initial.company_id)
+      .first();
+    const patchRes = await req(`/api/contacts/${contact.id}`, {
+      method: 'PATCH',
+      body: { email: 'new-address@acme.com' },
+    });
+    expect(patchRes.status).toBe(200);
+    const unparked = await db
+      .prepare('SELECT parked_at, park_reason FROM companies WHERE id = ?')
+      .bind(initial.company_id)
+      .first();
+    expect(unparked.parked_at).toBeNull();
+    expect(unparked.park_reason).toBeNull();
+    const released = await db.prepare('SELECT cancelled_at FROM messages WHERE id = ?').bind(initial.id).first();
+    expect(released.cancelled_at).toBeTruthy();
+  });
+
+  it('cancels DRAFT follow-up slots on a genuine reply so they are never generated later', async () => {
+    const { db, env, req } = makeTestHarness();
+    await req('/api/ingest/commit', {
+      method: 'POST',
+      body: { mode: 'LSA_FLAT', rows: [flatRow(1)] },
+    });
+    await prepareLsaBatch(db, env, { force: true, manual: true });
+    const initial = await db
+      .prepare("SELECT * FROM messages WHERE step = 'INITIAL' AND channel = 'EMAIL'")
+      .first();
+    await db
+      .prepare("UPDATE messages SET status = 'SENT', sent_at = ?, smtp_message_id = '<out-reply@test>' WHERE id = ?")
+      .bind(new Date().toISOString(), initial.id)
+      .run();
+    const res = await req('/api/internal/inbound-reply', {
+      method: 'POST',
+      headers: internal,
+      body: {
+        from_email: 'lead1@acme.com',
+        subject: 'Re: Your 2:00 am LSA Messages',
+        body: 'Yes, send the video.',
+        in_reply_to: '<out-reply@test>',
+        inbound_message_id: '<reply-1@test>',
+      },
+    });
+    const data = await res.json();
+    expect(data.bounced).toBe(false);
+    const slots = (
+      await db.prepare("SELECT * FROM messages WHERE step IN ('FU_3D','FU_7D','FU_14D','FU_21D')").all()
+    ).results;
+    expect(slots.every((m) => Boolean(m.cancelled_at))).toBe(true);
+
+    // Even if the campaign enters follow-up phase, cancelled slots are not regenerated/queued.
+    const old = new Date(Date.now() - 86400000).toISOString();
+    await db.prepare("UPDATE messages SET scheduled_send_at = ?, status = 'SENT' WHERE id = ?").bind(old, initial.id).run();
+    const fu = await prepareLsaBatch(db, env, { force: true, manual: true });
+    if (fu.phase === 'followups') {
+      expect(fu.follow_ups?.generated?.length || 0).toBe(0);
+    }
+  });
+
+  it('reports sent/replies per variant with reply cutoff and exposes the lead drilldown', async () => {
+    const { db, req } = makeTestHarness();
+    await req('/api/ingest/commit', {
+      method: 'POST',
+      body: { mode: 'LSA_FLAT', rows: [flatRow(1), flatRow(2), flatRow(3)] },
+    });
+    const exp = await createExperiment(req);
+    await req(`/api/experiments/${exp.id}/start`, { method: 'POST' });
+    const assignments = (
+      await db.prepare('SELECT * FROM experiment_assignments ORDER BY variant_id').all()
+    ).results;
+
+    const sentAt = '2026-05-01T10:00:00.000Z';
+    const a = assignments[0];
+    const contactA = await db
+      .prepare('SELECT * FROM contacts WHERE company_id = ? LIMIT 1')
+      .bind(a.lead_id)
+      .first();
+    const msgId = insertInitial(db, { id: a.lead_id }, contactA, 'SENT', {
+      sent_at: sentAt,
+      created_at: sentAt,
+      experiment_id: exp.id,
+      variant_id: a.variant_id,
+    });
+
+    // Inbound before send must not count as a reply.
+    db.prepare(
+      `INSERT INTO messages (id, company_id, contact_id, cycle_number, channel, direction, step, status,
+        subject, body, created_at) VALUES (?, ?, ?, 1, 'EMAIL', 'INBOUND', 'REPLY', 'REPLIED', 'r', 'b', ?)`
+    )
+      .bind(crypto.randomUUID(), a.lead_id, contactA.id, '2026-04-30T10:00:00.000Z')
+      .run();
+
+    let report = (await (await req(`/api/experiments/${exp.id}`)).json()).experiment;
+    let stat = report.variants.find((v) => v.id === a.variant_id).metrics;
+    expect(stat.assigned).toBe(1);
+    expect(stat.sent).toBe(1);
+    expect(stat.unique_replies).toBe(0);
+
+    const replyAt = '2026-05-02T12:00:00.000Z';
+    db.prepare(
+      `INSERT INTO messages (id, company_id, contact_id, cycle_number, channel, direction, step, status,
+        subject, body, created_at) VALUES (?, ?, ?, 1, 'EMAIL', 'INBOUND', 'REPLY', 'REPLIED', 'r', 'b', ?)`
+    )
+      .bind(crypto.randomUUID(), a.lead_id, contactA.id, replyAt)
+      .run();
+    await db
+      .prepare("UPDATE messages SET status = 'REPLIED' WHERE id = ?")
+      .bind(msgId)
+      .run();
+
+    report = (await (await req(`/api/experiments/${exp.id}`)).json()).experiment;
+    stat = report.variants.find((v) => v.id === a.variant_id).metrics;
+    expect(stat.unique_replies).toBe(1);
+    expect(stat.reply_rate_pct).toBe(100);
+
+    const leads = (
+      await (await req(`/api/experiments/${exp.id}/leads?variant_id=${a.variant_id}`)).json()
+    ).leads;
+    expect(leads).toHaveLength(1);
+    expect(leads[0].initial_status).toBe('REPLIED');
+    expect(leads[0].reply_at).toBe(replyAt);
+
+    // Completing stops variant resolution for unsent leads.
+    await req(`/api/experiments/${exp.id}/complete`, { method: 'POST' });
+    const other = assignments[1];
+    const contactOther = await db
+      .prepare('SELECT * FROM contacts WHERE company_id = ? LIMIT 1')
+      .bind(other.lead_id)
+      .first();
+    const gen = await (
+      await req(`/api/contacts/${contactOther.id}/generate-sequence`, { method: 'POST', body: {} })
+    ).json();
+    const initial = gen.messages.find((m) => m.channel === 'EMAIL' && m.step === 'INITIAL');
+    expect(initial.experiment_id).toBeNull();
+    expect(initial.variant_id).toBeNull();
+  });
+});

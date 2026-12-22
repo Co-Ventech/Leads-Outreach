@@ -19,6 +19,13 @@ export async function updateSettings(c) {
     'ai_template_fu_7d',
     'ai_template_fu_14d',
     'ai_template_fu_21d',
+    'ab_variant_a_subject',
+    'ab_variant_a_body',
+    'ab_variant_b_subject',
+    'ab_variant_b_body',
+    'ab_variant_c_subject',
+    'ab_variant_c_body',
+    'ab_daily_per_variant',
     'email_sender_name',
     'send_hour_local',
     'send_minute_local',
@@ -82,5 +89,42 @@ export async function updateSettings(c) {
   }
 
   const updated = await writeSettings(c.env.DB, updates, c.env);
+
+  // Keep draft/active/paused LSA A/B/C experiment snapshots in sync with settings.
+  if (Object.keys(updates).some((key) => key.startsWith('ab_'))) {
+    const { results: experiments } = await c.env.DB.prepare(
+      "SELECT id FROM experiments WHERE lead_type = 'LSA' AND status IN ('draft', 'active', 'paused')"
+    ).all();
+    for (const exp of experiments || []) {
+      const { results: variants } = await c.env.DB.prepare(
+        'SELECT * FROM experiment_variants WHERE experiment_id = ?'
+      )
+        .bind(exp.id)
+        .all();
+      for (const v of variants || []) {
+        const name = String(v.name || '').toUpperCase();
+        const lower = name.toLowerCase();
+        if (!['a', 'b', 'c'].includes(lower)) continue;
+        const bodyTemplate = String(
+          updated[`ab_variant_${lower}_body`] || (lower === 'a' ? updated.ai_email_template || '' : '')
+        ).trim();
+        const subjectTemplate =
+          lower === 'a' ? '' : String(updated[`ab_variant_${lower}_subject`] || '').trim();
+        const nextBody = bodyTemplate || v.body_template;
+        const nextSubject = lower === 'a' ? (v.subject_template || '') : subjectTemplate || v.subject_template;
+        if (nextBody === v.body_template && nextSubject === v.subject_template) continue;
+        const match = /^v(\d+)/i.exec(v.template_version || '');
+        const nextVersion = match
+          ? (v.template_version || '').replace(/^v\d+/i, `v${Number(match[1]) + 1}`)
+          : `v2-${v.template_version || 'custom'}`;
+        await c.env.DB.prepare(
+          'UPDATE experiment_variants SET subject_template = ?, body_template = ?, template_version = ? WHERE id = ?'
+        )
+          .bind(nextSubject, nextBody, nextVersion, v.id)
+          .run();
+      }
+    }
+  }
+
   return c.json({ ok: true, settings: toSafeSettings(updated) });
 }

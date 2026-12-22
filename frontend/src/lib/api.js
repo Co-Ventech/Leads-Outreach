@@ -202,4 +202,24 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   sendSlackTest: () => request('/api/slack/test', { method: 'POST' }),
+  listExperiments: () => request('/api/experiments'),
+  createExperiment: (payload = {}) =>
+    request('/api/experiments', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  startExperiment: (id) =>
+    request(`/api/experiments/${id}/start`, { method: 'POST' }),
+  pauseExperiment: (id) =>
+    request(`/api/experiments/${id}/pause`, { method: 'POST' }),
+  resumeExperiment: (id) =>
+    request(`/api/experiments/${id}/resume`, { method: 'POST' }),
+  completeExperiment: (id) =>
+    request(`/api/experiments/${id}/complete`, { method: 'POST' }),
+  assignExperimentLeads: (id) =>
+    request(`/api/experiments/${id}/assign`, { method: 'POST' }),
+  listExperimentLeads: (id, variantId) =>
+    request(
+      `/api/experiments/${id}/leads${variantId ? `?variant_id=${encodeURIComponent(variantId)}` : ''}`
+    ),
 };

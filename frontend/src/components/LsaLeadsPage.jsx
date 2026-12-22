@@ -71,6 +71,7 @@ export function LsaLeadsPage({ onOpenCompany, onCountsChanged }) {
   const [q, setQ] = useState('');
   const [country, setCountry] = useState('');
   const [qualification, setQualification] = useState('');
+  const [variant, setVariant] = useState('');
   const [busy, setBusy] = useState('');
   const [notice, setNotice] = useState('');
   const [selectedLead, setSelectedLead] = useState(null);
@@ -83,7 +84,7 @@ export function LsaLeadsPage({ onOpenCompany, onCountsChanged }) {
     setLoading(true);
     setError('');
     try {
-      const res = await api.lsaLeads({ tab, q, country, qualification });
+      const res = await api.lsaLeads({ tab, q, country, qualification, variant });
       setData(res);
       if (!deepLinkHandled.current) {
         deepLinkHandled.current = true;
@@ -101,7 +102,7 @@ export function LsaLeadsPage({ onOpenCompany, onCountsChanged }) {
   useEffect(() => {
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, q, country, qualification]);
+  }, [tab, q, country, qualification, variant]);
 
   const metrics = data.metrics || {};
   const total = Number(metrics.total || 0);
@@ -521,6 +522,16 @@ export function LsaLeadsPage({ onOpenCompany, onCountsChanged }) {
               <option key={value} value={value}>{value}</option>
             ))}
           </select>
+          <select
+            value={variant}
+            onChange={(e) => setVariant(e.target.value)}
+            className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-200"
+          >
+            <option value="">All versions</option>
+            <option value="A">Version A — Existing</option>
+            <option value="B">Version B — After-hours</option>
+            <option value="C">Version C — Cost of missed leads</option>
+          </select>
           <span className="ml-auto text-[11px] text-zinc-500">{data.leads.length} leads</span>
         </div>
 
@@ -543,6 +554,7 @@ export function LsaLeadsPage({ onOpenCompany, onCountsChanged }) {
                   <th className="whitespace-nowrap px-4 py-2.5 font-medium">Country</th>
                   <th className="whitespace-nowrap px-4 py-2.5 font-medium">City</th>
                   <th className="whitespace-nowrap px-4 py-2.5 font-medium">Status</th>
+                  <th className="whitespace-nowrap px-4 py-2.5 font-medium">Version</th>
                   <th className="whitespace-nowrap px-4 py-2.5 font-medium">Date sent</th>
                   <th className="whitespace-nowrap px-4 py-2.5 font-medium">Follow-up</th>
                   <th className="whitespace-nowrap px-4 py-2.5 font-medium">Qualification</th>
@@ -570,7 +582,25 @@ export function LsaLeadsPage({ onOpenCompany, onCountsChanged }) {
                     <td className="px-4 py-2.5 text-zinc-400">
                       {[lead.city, lead.state].filter(Boolean).join(', ') || '—'}
                     </td>
-                    <td className="whitespace-nowrap px-4 py-2.5"><StatusPill status={lead.status} /></td>
+                    <td className="whitespace-nowrap px-4 py-2.5">
+                      <div className="flex flex-wrap items-center gap-1">
+                        <StatusPill status={lead.status} />
+                        {lead.park_reason === 'BOUNCED' && (
+                          <span className="rounded-full border border-rose-500/40 bg-rose-500/10 px-2 py-0.5 text-[10px] font-medium text-rose-300">
+                            Bounced
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-2.5">
+                      {lead.variant_name ? (
+                        <span className="inline-flex w-max rounded-full border border-sky-500/40 bg-sky-500/10 px-2 py-0.5 text-[11px] font-medium text-sky-300">
+                          {lead.variant_name}
+                        </span>
+                      ) : (
+                        <span className="text-zinc-500">—</span>
+                      )}
+                    </td>
                     <td className="px-4 py-2.5 text-zinc-400">{formatDate(lead.date_sent)}</td>
                     <td className="px-4 py-2.5 text-zinc-400">{formatDate(lead.follow_up)}</td>
                     <td className="px-4 py-2.5">

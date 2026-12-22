@@ -1377,6 +1377,11 @@ export function CompanySlideOver({
                                 <span className="flex items-center gap-2 font-semibold text-slate-200">
                                   <Mail className="h-4 w-4 text-emerald-300" />
                                   EMAIL
+                                  {sentEmail.variant_name && (
+                                    <span className="rounded-full border border-sky-500/40 bg-sky-500/10 px-2 py-0.5 text-[10px] font-medium text-sky-300">
+                                      Version {sentEmail.variant_name}
+                                    </span>
+                                  )}
                                 </span>
                                 <button
                                   type="button"
@@ -1432,6 +1437,11 @@ export function CompanySlideOver({
                               <span className="flex items-center gap-2 font-semibold text-slate-200">
                                 <ChannelIcon className="h-4 w-4 text-emerald-300" />
                                 {channel}
+                                {msg.variant_name && (
+                                  <span className="rounded-full border border-sky-500/40 bg-sky-500/10 px-2 py-0.5 text-[10px] font-medium text-sky-300">
+                                    Version {msg.variant_name}
+                                  </span>
+                                )}
                               </span>
                               <button
                                 type="button"
@@ -1706,6 +1716,11 @@ export function CompanySlideOver({
                             <span className="rounded bg-slate-800/60 px-1.5 py-0.5 text-[10px] text-slate-400">
                               {STEP_LABELS[sent.step] || sent.step}
                             </span>
+                            {sent.variant_name && (
+                              <span className="rounded-full border border-sky-500/40 bg-sky-500/10 px-2 py-0.5 text-[10px] font-medium text-sky-300">
+                                Version {sent.variant_name}
+                              </span>
+                            )}
                             {sent.open_count > 0 && (
                               <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] text-emerald-300">
                                 Opened ×{sent.open_count}

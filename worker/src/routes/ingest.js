@@ -221,8 +221,8 @@ export function createIngestRouter() {
           company_phone, tier, signal_or_why, angle, arabic_name, custom_context,
           pipeline_stage, current_cycle, pip_note, missing_fields_log, import_status,
           created_at, updated_at, city, state, country, timezone, lead_source,
-          is_flat_lead, import_order
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          is_flat_lead, import_order, lead_type
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).bind(
         companyId,
         company.company_name,
@@ -250,7 +250,8 @@ export function createIngestRouter() {
         company.timezone || null,
         company.lead_source || (isFlat ? 'LSA' : 'GENERIC'),
         isFlat ? 1 : 0,
-        importOrder
+        importOrder,
+        company.lead_source === 'LSA' || isFlat ? 'LSA' : 'GENERAL'
       );
 
       if (mode === 'PIP' || mode === 'PIPELINE' || mode === 'LSA_FLAT') {

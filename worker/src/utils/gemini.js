@@ -183,6 +183,42 @@ Reply "stop" if not relevant.`,
 
 export const DEFAULT_EMAIL_TEMPLATE = DEFAULT_STEP_TEMPLATES.INITIAL;
 
+export const DEFAULT_VARIANT_B_SUBJECT = 'Your 2:00 am LSA Messages';
+export const DEFAULT_VARIANT_B_BODY = `Hi [First Name],
+
+When a customer messages [Company] through Google Local Services Ads at 10 p.m., how long until they get a reply?
+
+If the answer is "tomorrow morning," that customer has probably already hired someone else.
+
+LSA Pro answers every LSA message within seconds, day or night, and books qualified jobs on your calendar.
+
+Your ads keep working after hours, and now your replies can too.
+
+Open to a quick demo this week?
+
+[Your Name]
+
+Reply "stop" if not relevant.`;
+
+export const DEFAULT_VARIANT_C_SUBJECT = 'You paid for that lead';
+export const DEFAULT_VARIANT_C_BODY = `Hi [First Name],
+
+Saw [Company] is running Google Local Services Ads.
+
+You pay Google for every lead, whether you answer it or not.
+
+So every message that sits unanswered while you're on a job is money spent for nothing.
+
+Miss a few a month, and your competitor is getting jobs you paid for.
+
+LSA Pro answers every LSA message within seconds, day or night, and books qualified jobs on your calendar.
+
+Mind if I share a short video?
+
+[Your Name]
+
+Reply "stop" if not relevant.`;
+
 const FOLLOW_UP_EMAIL_TEMPLATE = DEFAULT_STEP_TEMPLATES.FU_7D;
 
 const OPT_OUT_LINE = 'Reply "stop" if not relevant.';
@@ -251,6 +287,9 @@ export function buildEmailTemplateExemplar({
   const base = String(template || '').trim() || DEFAULT_STEP_TEMPLATES[step] || DEFAULT_EMAIL_TEMPLATE;
   return base
     .replace(/\{\{Company\}\}/gi, company.company_name || 'the company')
+    .replace(/\[Company\]/gi, company.company_name || 'the company')
+    .replace(/\[First Name\]/gi, firstName(contact))
+    .replace(/\[Your Name\]/gi, senderName || 'Co-Ventech Team')
     .replace(/\{\{FirstName\s*\|\s*"there"\}\}/gi, firstName(contact))
     .replace(/\{\{FirstName\}\}/gi, firstName(contact))
     .replace(/\{\{Industry\}\}/gi, resolveIndustry(company))

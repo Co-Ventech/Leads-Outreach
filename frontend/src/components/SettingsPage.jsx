@@ -90,6 +90,15 @@ export function SettingsPage({ onBack }) {
     ai_template_fu_7d: '',
     ai_template_fu_14d: '',
     ai_template_fu_21d: '',
+    ab_variant_a_subject: '',
+    ab_variant_a_body: '',
+    ab_variant_b_subject: 'Your 2:00 am LSA Messages',
+    ab_variant_b_body:
+      'Hi [First Name],\n\nWhen a customer messages [Company] through Google Local Services Ads at 10 p.m., how long until they get a reply?\n\nIf the answer is "tomorrow morning," that customer has probably already hired someone else.\n\nLSA Pro answers every LSA message within seconds, day or night, and books qualified jobs on your calendar.\n\nYour ads keep working after hours, and now your replies can too.\n\nOpen to a quick demo this week?\n\n[Your Name]\n\nReply "stop" if not relevant.',
+    ab_variant_c_subject: 'You paid for that lead',
+    ab_variant_c_body:
+      'Hi [First Name],\n\nSaw [Company] is running Google Local Services Ads.\n\nYou pay Google for every lead, whether you answer it or not.\n\nSo every message that sits unanswered while you\'re on a job is money spent for nothing.\n\nMiss a few a month, and your competitor is getting jobs you paid for.\n\nLSA Pro answers every LSA message within seconds, day or night, and books qualified jobs on your calendar.\n\nMind if I share a short video?\n\n[Your Name]\n\nReply "stop" if not relevant.',
+    ab_daily_per_variant: '10',
     email_sender_name: '',
     ai_persona_slot1: '',
     ai_persona_slot2: '',
@@ -418,6 +427,66 @@ export function SettingsPage({ onBack }) {
                 <span className="text-[11px] text-slate-500">
                   Each step uses its own template. The opt-out line is always appended if missing.
                 </span>
+              </div>
+
+              <div className="space-y-3 border-t border-white/5 pt-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium text-slate-300">LSA A/B/C initial email versions</span>
+                  <span className="text-[10px] text-slate-500">
+                    Placeholders: [First Name] [Company] [Your Name] · saved changes update draft/active experiments
+                  </span>
+                </div>
+                <label className="block space-y-1">
+                  <span className="text-slate-400">Leads per version per day</span>
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    value={form.ab_daily_per_variant ?? '10'}
+                    onChange={(event) => setForm({ ...form, ab_daily_per_variant: event.target.value })}
+                    className={inputClass}
+                  />
+                  <span className="block text-[11px] text-slate-500">
+                    Daily LSA batch sends up to this many leads for each of A, B, and C.
+                  </span>
+                </label>
+                {[
+                  { name: 'A', label: 'Version A — Existing (subject left blank keeps AI subject)' },
+                  { name: 'B', label: 'Version B — After-hours angle' },
+                  { name: 'C', label: 'Version C — Cost-of-missed-leads angle' },
+                ].map((v) => {
+                  const lower = v.name.toLowerCase();
+                  return (
+                    <details
+                      key={v.name}
+                      className="rounded-lg border border-slate-700/50 bg-slate-900/50 px-3 py-2"
+                      open={v.name === 'B'}
+                    >
+                      <summary className="cursor-pointer text-[11px] font-medium text-slate-300">
+                        {v.label}
+                      </summary>
+                      <div className="mt-2 space-y-2">
+                        <input
+                          value={form[`ab_variant_${lower}_subject`] || ''}
+                          onChange={(event) =>
+                            setForm({ ...form, [`ab_variant_${lower}_subject`]: event.target.value })
+                          }
+                          placeholder={v.name === 'A' ? 'Blank = AI-written subject' : 'Subject line'}
+                          className={inputClass}
+                        />
+                        <textarea
+                          value={form[`ab_variant_${lower}_body`] || ''}
+                          onChange={(event) =>
+                            setForm({ ...form, [`ab_variant_${lower}_body`]: event.target.value })
+                          }
+                          rows={10}
+                          placeholder="Leave empty to use the built-in default."
+                          className={`${inputClass} min-h-[12rem] resize-y font-mono text-[11px]`}
+                        />
+                      </div>
+                    </details>
+                  );
+                })}
               </div>
 
               <label className="block space-y-1">

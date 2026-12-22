@@ -11,8 +11,8 @@ import { listSenderAccountsWithCounts } from '../services/senderAccounts.js';
 const TABS = new Set(['All', 'In queue', 'Contacted', 'Replied', 'Parked', 'Excluded']);
 
 function classifyLead(messages, company) {
-  const outbound = messages.filter((m) => m.direction === 'OUTBOUND');
-  const inbound = messages.filter((m) => m.direction === 'INBOUND');
+  const outbound = messages.filter((m) => m.direction === 'OUTBOUND' && !m.cancelled_at);
+  const inbound = messages.filter((m) => m.direction === 'INBOUND' && !m.is_bounce);
   const email = outbound.filter((m) => m.channel === 'EMAIL');
   const replied = inbound.length > 0;
   const contacted = email.some((m) => ['SENT', 'OPENED', 'REPLIED'].includes(m.status));
@@ -25,6 +25,7 @@ function classifyLead(messages, company) {
   else if (inQueue) status = 'In queue';
   else if (excluded) status = 'Excluded';
   else if (hasDraft || company.last_prepared_on) status = 'Parked';
+  if (company.parked_at || company.park_reason) status = 'Parked';
 
   const sent = email.filter((m) => m.sent_at).sort((a, b) => String(a.sent_at).localeCompare(String(b.sent_at)));
   const queuedFollowUp = email
@@ -38,6 +39,7 @@ function classifyLead(messages, company) {
     follow_up: queuedFollowUp?.scheduled_send_at || null,
     replied_at: latestReply?.replied_at || latestReply?.created_at || null,
     reply_preview: latestReply ? stripQuotedReply(latestReply.body).slice(0, 220) : null,
+    park_reason: company.park_reason || null,
   };
 }
 
@@ -49,6 +51,7 @@ export function createLsaRouter() {
     const q = String(c.req.query('q') || '').trim().toLowerCase();
     const country = String(c.req.query('country') || '').trim().toUpperCase();
     const qualification = String(c.req.query('qualification') || '').trim();
+    const variant = String(c.req.query('variant') || '').trim().toUpperCase();
 
     const { results: companyRows } = await c.env.DB.prepare(
       `SELECT * FROM companies WHERE is_flat_lead = 1 ORDER BY import_order ASC, created_at ASC`
@@ -74,11 +77,24 @@ export function createLsaRouter() {
       list.push(hydrateContact(row));
       contactsByCompany.set(row.company_id, list);
     }
+    const { results: assignmentRows } = await c.env.DB.prepare(
+      `SELECT ea.lead_id, ea.experiment_id, ea.variant_id, ev.name AS variant_name, ev.label AS variant_label
+       FROM experiment_assignments ea
+       JOIN experiments e ON e.id = ea.experiment_id
+       JOIN experiment_variants ev ON ev.id = ea.variant_id
+       WHERE e.lead_type = 'LSA'
+       ORDER BY e.created_at DESC`
+    ).all();
+    const assignmentByCompany = new Map();
+    for (const row of assignmentRows || []) {
+      if (!assignmentByCompany.has(row.lead_id)) assignmentByCompany.set(row.lead_id, row);
+    }
 
     let leads = (companyRows || []).map((row) => {
       const company = hydrateCompany(row);
       const contact = (contactsByCompany.get(row.id) || [])[0] || null;
       const state = classifyLead(messagesByContact.get(contact?.id) || [], company);
+      const assignment = assignmentByCompany.get(row.id);
       return {
         company_id: company.id,
         company_name: company.company_name,
@@ -94,6 +110,11 @@ export function createLsaRouter() {
         timezone: company.timezone || '',
         qualification_status: contact?.qualification_status || 'Pending',
         last_prepared_on: company.last_prepared_on || null,
+        park_reason: company.park_reason || null,
+        experiment_id: assignment?.experiment_id || null,
+        variant_id: assignment?.variant_id || null,
+        variant_name: assignment?.variant_name || null,
+        variant_label: assignment?.variant_label || null,
         ...state,
       };
     });
@@ -112,6 +133,7 @@ export function createLsaRouter() {
     if (tab !== 'All') leads = leads.filter((l) => l.status === tab);
     if (country) leads = leads.filter((l) => l.country === country);
     if (qualification) leads = leads.filter((l) => l.qualification_status === qualification);
+    if (variant) leads = leads.filter((l) => l.variant_name === variant);
     if (q) {
       leads = leads.filter((l) =>
         [l.name, l.company_name, l.email, l.job_title, l.city, l.state]

@@ -10,6 +10,11 @@ import { buildAiPromptConfig, generateFullSequenceWithAi } from '../utils/ai.js'
 import { stripQuotedReply } from '../utils/replyParser.js';
 import { saveGeneratedSequence } from './drafts.js';
 import {
+  applyExperimentVariant,
+  buildExperimentPromptConfig,
+  resolveExperimentAssignment,
+} from './experiments.js';
+import {
   classifyRegion,
   computeChannelFlags,
   inferPersonaLabel,
@@ -168,7 +173,10 @@ export function createCompaniesRouter() {
       .all();
 
     const { results: messageRows } = await c.env.DB.prepare(
-      'SELECT * FROM messages WHERE company_id = ? ORDER BY created_at ASC'
+      `SELECT m.*, ev.name AS variant_name, ev.label AS variant_label
+       FROM messages m
+       LEFT JOIN experiment_variants ev ON ev.id = m.variant_id
+       WHERE m.company_id = ? ORDER BY m.created_at ASC`
     )
       .bind(id)
       .all();
@@ -401,16 +409,18 @@ export function createCompaniesRouter() {
       );
       if (!eligible) continue;
 
+      const experimentAssignment = await resolveExperimentAssignment(c.env.DB, existing.id);
       const generated = await generateFullSequenceWithAi({
         settings,
         company: existing,
         contact,
         systemInstructions: settings.ai_system_instructions || '',
-        emailTemplate: settings.ai_email_template || '',
-        promptConfig: buildAiPromptConfig(settings),
+        emailTemplate: experimentAssignment?.body_template || settings.ai_email_template || '',
+        promptConfig: buildExperimentPromptConfig(settings, experimentAssignment),
         priorHistorySummary,
       });
-      planned.push({ contact, generated });
+      applyExperimentVariant(generated, experimentAssignment);
+      planned.push({ contact, generated, experimentAssignment });
     }
 
     const now = new Date().toISOString();
@@ -421,11 +431,12 @@ export function createCompaniesRouter() {
       .run();
 
     const generatedResults = [];
-    for (const { contact, generated } of planned) {
+    for (const { contact, generated, experimentAssignment } of planned) {
       const messages = await saveGeneratedSequence(c.env.DB, {
         company: existing,
         contact,
         generated,
+        experimentAssignment,
       });
       generatedResults.push({
         contact_id: contact.id,
@@ -564,6 +575,32 @@ export function createContactsRouter() {
         id
       )
       .run();
+
+    // Fixing a bounced address unparks the lead and releases the bounced INITIAL
+    // so the daily batch can contact the corrected address.
+    if (flags.email !== existing.email && existing.company_id) {
+      const parked = await c.env.DB.prepare(
+        'SELECT parked_at, park_reason FROM companies WHERE id = ?'
+      )
+        .bind(existing.company_id)
+        .first();
+      if (parked?.parked_at || parked?.park_reason) {
+        await c.env.DB.prepare(
+          'UPDATE companies SET parked_at = NULL, park_reason = NULL WHERE id = ?'
+        )
+          .bind(existing.company_id)
+          .run();
+        if (parked.park_reason === 'BOUNCED') {
+          await c.env.DB.prepare(
+            `UPDATE messages SET cancelled_at = ?
+             WHERE company_id = ? AND channel = 'EMAIL' AND direction = 'OUTBOUND'
+               AND step = 'INITIAL' AND status IN ('SENT', 'OPENED', 'REPLIED') AND cancelled_at IS NULL`
+          )
+            .bind(now, existing.company_id)
+            .run();
+        }
+      }
+    }
 
     const updated = await c.env.DB.prepare('SELECT * FROM contacts WHERE id = ?').bind(id).first();
     return c.json({ contact: hydrateContact(updated) });

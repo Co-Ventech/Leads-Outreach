@@ -11,6 +11,7 @@ import { createHealthRouter } from './routes/health.js';
 import { createNotificationsRouter } from './routes/notifications.js';
 import { createLsaRouter } from './routes/lsa.js';
 import { createSenderAccountsRouter } from './routes/senderAccounts.js';
+import { createExperimentsRouter } from './routes/experiments.js';
 import { createSlackRouter } from './routes/slack.js';
 import { prepareLsaBatch } from './services/lsaBatch.js';
 import {
@@ -90,6 +91,7 @@ export function createApp() {
   app.route('/api/slack', createSlackRouter());
   app.route('/api/lsa', createLsaRouter());
   app.route('/api/sender-accounts', createSenderAccountsRouter());
+  app.route('/api/experiments', createExperimentsRouter());
   app.route('/api', createDraftsRouter());
 
   return app;

@@ -6,12 +6,14 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Megaphone,
+  FlaskConical,
 } from 'lucide-react';
 import { Logo } from './Logo.jsx';
 
 const NAV_ITEMS = [
   { id: 'lsa', label: 'LSA leads', icon: Megaphone },
   { id: 'all', label: 'All leads', icon: Users },
+  { id: 'experiments', label: 'A/B/C Tests', icon: FlaskConical },
   { id: 'health', label: 'Health', icon: Activity },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];

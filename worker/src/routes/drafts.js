@@ -9,6 +9,11 @@ import {
   parseRegionTimezones,
   resolveTimezone,
 } from '../utils/schedule.js';
+import {
+  applyExperimentVariant,
+  buildExperimentPromptConfig,
+  resolveExperimentAssignment,
+} from './experiments.js';
 
 const STEPS = ['INITIAL', 'FU_3D', 'FU_7D', 'FU_14D', 'FU_21D'];
 const CHANNELS = ['EMAIL', 'LINKEDIN', 'SMS'];
@@ -20,7 +25,16 @@ const CHANNELS = ['EMAIL', 'LINKEDIN', 'SMS'];
  */
 export async function saveGeneratedSequence(
   db,
-  { company, contact, generated, customPrompt = null, channels = CHANNELS, steps = STEPS, senderAccountId = null } = {}
+  {
+    company,
+    contact,
+    generated,
+    customPrompt = null,
+    channels = CHANNELS,
+    steps = STEPS,
+    senderAccountId = null,
+    experimentAssignment = null,
+  } = {}
 ) {
   const selectedChannels = [...new Set((channels || CHANNELS).filter((ch) => CHANNELS.includes(ch)))];
   const selectedSteps = [...new Set((steps || STEPS).filter((step) => STEPS.includes(step)))];
@@ -63,12 +77,14 @@ export async function saveGeneratedSequence(
           ? stepData.email?.body || ''
           : 'SKIPPED: Missing contact email address.';
 
+      const isExperimentInitial = Boolean(experimentAssignment && stepName === 'INITIAL' && emailStatus === 'DRAFT');
       await db
         .prepare(
           `INSERT INTO messages (
             id, company_id, contact_id, cycle_number, channel, direction, step, status,
-            subject, body, secondary_body, custom_prompt_used, sender_account_id, created_at
-          ) VALUES (?, ?, ?, ?, 'EMAIL', 'OUTBOUND', ?, ?, ?, ?, NULL, ?, ?, ?)`
+            subject, body, secondary_body, custom_prompt_used, sender_account_id,
+            experiment_id, variant_id, template_version, created_at
+          ) VALUES (?, ?, ?, ?, 'EMAIL', 'OUTBOUND', ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)`
         )
         .bind(
           emailMsgId,
@@ -81,9 +97,24 @@ export async function saveGeneratedSequence(
           emailBody,
           customPrompt,
           senderAccountId,
+          isExperimentInitial ? experimentAssignment.experiment_id : null,
+          isExperimentInitial ? experimentAssignment.variant_id : null,
+          isExperimentInitial ? experimentAssignment.template_version : null,
           now
         )
         .run();
+
+      if (isExperimentInitial) {
+        await db
+          .prepare(
+            `UPDATE experiment_assignments
+             SET generation_status = 'GENERATED',
+                 initial_message_id = ?
+             WHERE experiment_id = ? AND lead_id = ?`
+          )
+          .bind(emailMsgId, experimentAssignment.experiment_id, company.id)
+          .run();
+      }
       createdMessages.push(emailMsgId);
     }
 
@@ -239,6 +270,9 @@ export async function queueEmailSequence(db, env, contactId) {  const contact = 
       `SELECT * FROM messages
        WHERE contact_id = ? AND channel = 'EMAIL' AND direction = 'OUTBOUND'
          AND status = 'DRAFT' AND cancelled_at IS NULL
+         AND (experiment_id IS NULL OR NOT EXISTS (
+           SELECT 1 FROM experiments e WHERE e.id = messages.experiment_id AND e.status = 'paused'
+         ))
          AND (step = 'INITIAL' OR length(trim(body)) > 0)
        ORDER BY created_at ASC`
     )
@@ -324,6 +358,19 @@ export async function queueEmailSequence(db, env, contactId) {  const contact = 
     .bind(...queuedIds)
     .all();
 
+  for (const row of queuedRows || []) {
+    if (row.experiment_id && row.step === 'INITIAL') {
+      await db
+        .prepare(
+          `UPDATE experiment_assignments
+           SET initial_send_status = 'QUEUED', initial_message_id = ?
+           WHERE experiment_id = ? AND lead_id = ?`
+        )
+        .bind(row.id, row.experiment_id, row.company_id)
+        .run();
+    }
+  }
+
   return { messages: (queuedRows || []).map(hydrateMessage) };
 }
 
@@ -356,6 +403,7 @@ export function createDraftsRouter() {
     const company = hydrateCompany(companyRow);
 
     const settings = await getAppSettings(c.env.DB, c.env);
+    const experimentAssignment = await resolveExperimentAssignment(c.env.DB, company.id);
 
     const generated = await generateFullSequenceWithAi({
       settings,
@@ -363,16 +411,18 @@ export function createDraftsRouter() {
       contact,
       customPrompt,
       systemInstructions: settings.ai_system_instructions || '',
-      emailTemplate: settings.ai_email_template || '',
+      emailTemplate: experimentAssignment?.body_template || settings.ai_email_template || '',
       senderName: settings.email_sender_name || settings.smtp_from_name || 'Co-Ventech Team',
-      promptConfig: buildAiPromptConfig(settings),
+      promptConfig: buildExperimentPromptConfig(settings, experimentAssignment),
     });
+    applyExperimentVariant(generated, experimentAssignment);
 
     const messages = await saveGeneratedSequence(c.env.DB, {
       company,
       contact,
       generated,
       customPrompt,
+      experimentAssignment,
     });
 
     return c.json({
@@ -422,16 +472,19 @@ export function createDraftsRouter() {
 
     const settings = await getAppSettings(c.env.DB, c.env);
     const customPrompt = body.custom_prompt ? String(body.custom_prompt).trim() : null;
+    const experimentAssignment =
+      channel === 'EMAIL' ? await resolveExperimentAssignment(c.env.DB, company.id) : null;
     const generated = await generateFullSequenceWithAi({
       settings,
       company,
       contact,
       customPrompt,
       systemInstructions: settings.ai_system_instructions || '',
-      emailTemplate: settings.ai_email_template || '',
+      emailTemplate: experimentAssignment?.body_template || settings.ai_email_template || '',
       senderName: settings.email_sender_name || settings.smtp_from_name || 'Co-Ventech Team',
-      promptConfig: buildAiPromptConfig(settings),
+      promptConfig: buildExperimentPromptConfig(settings, experimentAssignment),
     });
+    applyExperimentVariant(generated, experimentAssignment);
 
     const messages = await saveGeneratedSequence(c.env.DB, {
       company,
@@ -439,6 +492,7 @@ export function createDraftsRouter() {
       generated,
       customPrompt,
       channels: [channel],
+      experimentAssignment,
     });
 
     return c.json({
@@ -473,16 +527,19 @@ export function createDraftsRouter() {
     const contact = hydrateContact(contactRow);
     const company = hydrateCompany(companyRow);
     const settings = await getAppSettings(c.env.DB, c.env);
+    const experimentAssignment =
+      step === 'INITIAL' ? await resolveExperimentAssignment(c.env.DB, company.id) : null;
     const generated = await generateFullSequenceWithAi({
       settings,
       company,
       contact,
       customPrompt,
       systemInstructions: settings.ai_system_instructions || '',
-      emailTemplate: settings.ai_email_template || '',
+      emailTemplate: experimentAssignment?.body_template || settings.ai_email_template || '',
       senderName: settings.email_sender_name || settings.smtp_from_name || 'Co-Ventech Team',
-      promptConfig: buildAiPromptConfig(settings),
+      promptConfig: buildExperimentPromptConfig(settings, experimentAssignment),
     });
+    applyExperimentVariant(generated, experimentAssignment);
 
     const stepData = (generated.steps || []).find((entry) => entry.step === step) || {};
     const { results: existingRows } = await c.env.DB.prepare(
@@ -535,20 +592,29 @@ export function createDraftsRouter() {
           : 'SKIPPED: No personal/direct mobile number on this contact. Company switchboard numbers are excluded from SMS.';
       }
 
+      const isExperimentInitial = Boolean(
+        experimentAssignment && step === 'INITIAL' && channel === 'EMAIL' && status === 'DRAFT'
+      );
+      const expId = isExperimentInitial ? experimentAssignment.experiment_id : null;
+      const varId = isExperimentInitial ? experimentAssignment.variant_id : null;
+      const tplVersion = isExperimentInitial ? experimentAssignment.template_version : null;
+
       if (existingRow) {
         await c.env.DB.prepare(
           `UPDATE messages
-           SET status = ?, subject = ?, body = ?, secondary_body = ?, custom_prompt_used = ?
+           SET status = ?, subject = ?, body = ?, secondary_body = ?, custom_prompt_used = ?,
+               experiment_id = ?, variant_id = ?, template_version = ?
            WHERE id = ?`
         )
-          .bind(status, subject, bodyText, secondaryBody, customPrompt, rowId)
+          .bind(status, subject, bodyText, secondaryBody, customPrompt, expId, varId, tplVersion, rowId)
           .run();
       } else {
         await c.env.DB.prepare(
           `INSERT INTO messages (
             id, company_id, contact_id, cycle_number, channel, direction, step, status,
-            subject, body, secondary_body, custom_prompt_used, created_at
-          ) VALUES (?, ?, ?, 1, ?, 'OUTBOUND', ?, ?, ?, ?, ?, ?, ?)`
+            subject, body, secondary_body, custom_prompt_used,
+            experiment_id, variant_id, template_version, created_at
+          ) VALUES (?, ?, ?, 1, ?, 'OUTBOUND', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
           .bind(
             rowId,
@@ -561,8 +627,20 @@ export function createDraftsRouter() {
             bodyText,
             secondaryBody,
             customPrompt,
+            expId,
+            varId,
+            tplVersion,
             new Date().toISOString()
           )
+          .run();
+      }
+      if (isExperimentInitial) {
+        await c.env.DB.prepare(
+          `UPDATE experiment_assignments
+           SET generation_status = 'GENERATED', initial_message_id = ?
+           WHERE experiment_id = ? AND lead_id = ?`
+        )
+          .bind(rowId, expId, contact.company_id)
           .run();
       }
       updatedIds.push(rowId);
@@ -611,16 +689,21 @@ export function createDraftsRouter() {
         return c.json({ error: 'Cannot generate SMS draft without personal_phone on contact' }, 400);
       }
 
+      const experimentAssignment =
+        existing.channel === 'EMAIL' && existing.step === 'INITIAL'
+          ? await resolveExperimentAssignment(c.env.DB, company.id)
+          : null;
       const generated = await generateFullSequenceWithAi({
         settings,
         company,
         contact,
         customPrompt: body.custom_prompt_used || null,
         systemInstructions: settings.ai_system_instructions || '',
-        emailTemplate: settings.ai_email_template || '',
+        emailTemplate: experimentAssignment?.body_template || settings.ai_email_template || '',
         senderName: settings.email_sender_name || settings.smtp_from_name || 'Co-Ventech Team',
-        promptConfig: buildAiPromptConfig(settings),
+        promptConfig: buildExperimentPromptConfig(settings, experimentAssignment),
       });
+      applyExperimentVariant(generated, experimentAssignment);
 
       const match = (generated.steps || []).find((s) => s.step === existing.step) || generated.steps?.[0];
       let nextSubject = existing.subject;

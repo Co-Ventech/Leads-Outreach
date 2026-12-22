@@ -9,6 +9,13 @@ import {
   resolveTimezone,
 } from '../utils/schedule.js';
 import { queueEmailSequence, saveGeneratedSequence } from '../routes/drafts.js';
+import {
+  applyExperimentVariant,
+  assignEligibleLeads,
+  buildExperimentPromptConfig,
+  resolveExperimentAssignment,
+  variantConfigFromSettings,
+} from '../routes/experiments.js';
 import { listSenderAccountsWithCounts } from './senderAccounts.js';
 
 const FOLLOW_UP_STEPS = ['FU_3D', 'FU_7D', 'FU_14D', 'FU_21D'];
@@ -122,7 +129,18 @@ async function followUpRemainingCount(db) {
        JOIN companies co ON co.id = m.company_id
        WHERE co.is_flat_lead = 1 AND m.channel = 'EMAIL' AND m.direction = 'OUTBOUND'
          AND m.step IN ('FU_3D', 'FU_7D', 'FU_14D', 'FU_21D')
-         AND m.status NOT IN ('SENT', 'OPENED', 'REPLIED', 'SKIPPED_MISSING_DATA')`
+         AND m.status NOT IN ('SENT', 'OPENED', 'REPLIED', 'SKIPPED_MISSING_DATA')
+         AND m.cancelled_at IS NULL
+         AND co.parked_at IS NULL
+         AND EXISTS (
+           SELECT 1 FROM messages init
+           WHERE init.contact_id = m.contact_id AND init.channel = 'EMAIL' AND init.direction = 'OUTBOUND'
+             AND init.step = 'INITIAL' AND init.status IN ('SENT', 'OPENED') AND init.cancelled_at IS NULL
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM messages r
+           WHERE r.company_id = m.company_id AND r.direction = 'INBOUND' AND COALESCE(r.is_bounce, 0) = 0
+         )`
     )
     .first();
   return Number(row?.cnt || 0);
@@ -135,6 +153,17 @@ async function nextFollowUpRows(db) {
        JOIN companies co ON co.id = m.company_id
        WHERE co.is_flat_lead = 1 AND m.channel = 'EMAIL' AND m.direction = 'OUTBOUND'
          AND m.status = 'DRAFT' AND m.step IN ('FU_3D', 'FU_7D', 'FU_14D', 'FU_21D')
+         AND m.cancelled_at IS NULL
+         AND co.parked_at IS NULL
+         AND EXISTS (
+           SELECT 1 FROM messages init
+           WHERE init.contact_id = m.contact_id AND init.channel = 'EMAIL' AND init.direction = 'OUTBOUND'
+             AND init.step = 'INITIAL' AND init.status IN ('SENT', 'OPENED') AND init.cancelled_at IS NULL
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM messages r
+           WHERE r.company_id = m.company_id AND r.direction = 'INBOUND' AND COALESCE(r.is_bounce, 0) = 0
+         )
          AND NOT EXISTS (
            SELECT 1 FROM messages prev
            WHERE prev.contact_id = m.contact_id AND prev.channel = 'EMAIL'
@@ -278,20 +307,19 @@ export async function prepareLsaBatch(db, env, { force = false, manual = false }
   }
 
   // Phase 1: initial emails only. Follow-up slots are created but not sent.
-  const preparedRow = await db
+  const experiment = await db
     .prepare(
-      `SELECT COUNT(*) AS cnt FROM companies WHERE is_flat_lead = 1 AND last_prepared_on = ?`
+      `SELECT * FROM experiments
+       WHERE lead_type = 'LSA' AND status IN ('active', 'paused')
+       ORDER BY CASE status WHEN 'active' THEN 0 ELSE 1 END, created_at DESC
+       LIMIT 1`
     )
-    .bind(today)
     .first();
-  const alreadyPrepared = Number(preparedRow?.cnt || 0);
-  const capacityTotal = [...capacity.values()].reduce((sum, value) => sum + Math.max(0, value), 0);
-  const remainingTotal = Math.max(0, Math.min(cap - alreadyPrepared, capacityTotal));
-  if (remainingTotal === 0 && !force) {
+  if (experiment?.status === 'paused') {
     return {
       ok: true,
       skipped: true,
-      reason: 'today_batch_already_prepared',
+      reason: 'experiment_paused',
       phase,
       prepared: 0,
       approved,
@@ -301,19 +329,111 @@ export async function prepareLsaBatch(db, env, { force = false, manual = false }
     };
   }
 
-  const { results: leadRows } = await db
-    .prepare(
-      `SELECT * FROM companies
-       WHERE is_flat_lead = 1 AND (last_prepared_on IS NULL OR last_prepared_on <> ?)
-         AND NOT EXISTS (
-           SELECT 1 FROM messages m
-           WHERE m.company_id = companies.id AND m.channel = 'EMAIL' AND m.direction = 'OUTBOUND'
-         )
-       ORDER BY import_order ASC, created_at ASC
-       LIMIT ?`
-    )
-    .bind(today, Math.max(45, remainingTotal * 3))
-    .all();
+  let leadRows = [];
+  let remainingTotal = 0;
+  if (experiment) {
+    // Daily A/B/C batch: up to 10 eligible leads per variant, leftovers roll over to later runs.
+    await assignEligibleLeads(db, experiment.id, experiment.lead_type || 'LSA');
+    const { results: variants } = await db
+      .prepare('SELECT id, name FROM experiment_variants WHERE experiment_id = ? ORDER BY name ASC')
+      .bind(experiment.id)
+      .all();
+    const { results: preparedToday } = await db
+      .prepare(
+        `SELECT ea.variant_id, COUNT(*) AS cnt
+         FROM companies c
+         JOIN experiment_assignments ea ON ea.lead_id = c.id AND ea.experiment_id = ?
+         WHERE c.last_prepared_on = ?
+         GROUP BY ea.variant_id`
+      )
+      .bind(experiment.id, today)
+      .all();
+    const preparedByVariant = new Map(
+      (preparedToday || []).map((r) => [r.variant_id, Number(r.cnt || 0)])
+    );
+    const dailyPerVariant = variantConfigFromSettings(settings).dailyPerVariant;
+    const buckets = [];
+    for (const v of variants || []) {
+      const remaining = Math.max(0, dailyPerVariant - (preparedByVariant.get(v.id) || 0));
+      remainingTotal += remaining;
+      if (remaining === 0) continue;
+      const { results } = await db
+        .prepare(
+          `SELECT c.* FROM companies c
+           JOIN experiment_assignments ea ON ea.lead_id = c.id AND ea.experiment_id = ?
+           WHERE ea.variant_id = ?
+             AND c.is_flat_lead = 1
+             AND (c.last_prepared_on IS NULL OR c.last_prepared_on <> ?)
+             AND NOT EXISTS (
+               SELECT 1 FROM messages m
+               WHERE m.company_id = c.id AND m.channel = 'EMAIL' AND m.direction = 'OUTBOUND'
+                 AND m.cancelled_at IS NULL
+             )
+           ORDER BY c.import_order ASC, c.created_at ASC
+           LIMIT ?`
+        )
+        .bind(experiment.id, v.id, today, remaining)
+        .all();
+      buckets.push(results || []);
+    }
+    if (remainingTotal === 0 && !force) {
+      return {
+        ok: true,
+        skipped: true,
+        reason: 'today_batch_already_prepared',
+        phase,
+        prepared: 0,
+        approved,
+        dry_run: dryRun,
+        initial_remaining: initialRemaining,
+        capacity: Object.fromEntries(capacity),
+      };
+    }
+    // Interleave A/B/C so limited sender capacity is spread across variants.
+    const maxBucket = Math.max(0, ...buckets.map((b) => b.length));
+    for (let i = 0; i < maxBucket; i += 1) {
+      for (const bucket of buckets) {
+        if (bucket[i]) leadRows.push(bucket[i]);
+      }
+    }
+  } else {
+    const preparedRow = await db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM companies WHERE is_flat_lead = 1 AND last_prepared_on = ?`
+      )
+      .bind(today)
+      .first();
+    const alreadyPrepared = Number(preparedRow?.cnt || 0);
+    const capacityTotal = [...capacity.values()].reduce((sum, value) => sum + Math.max(0, value), 0);
+    remainingTotal = Math.max(0, Math.min(cap - alreadyPrepared, capacityTotal));
+    if (remainingTotal === 0 && !force) {
+      return {
+        ok: true,
+        skipped: true,
+        reason: 'today_batch_already_prepared',
+        phase,
+        prepared: 0,
+        approved,
+        dry_run: dryRun,
+        initial_remaining: initialRemaining,
+        capacity: Object.fromEntries(capacity),
+      };
+    }
+    const { results } = await db
+      .prepare(
+        `SELECT * FROM companies
+         WHERE is_flat_lead = 1 AND (last_prepared_on IS NULL OR last_prepared_on <> ?)
+           AND NOT EXISTS (
+             SELECT 1 FROM messages m
+             WHERE m.company_id = companies.id AND m.channel = 'EMAIL' AND m.direction = 'OUTBOUND'
+           )
+         ORDER BY import_order ASC, created_at ASC
+         LIMIT ?`
+      )
+      .bind(today, Math.max(45, remainingTotal * 3))
+      .all();
+    leadRows = results || [];
+  }
 
   const prepared = [];
   const parked = [];
@@ -344,15 +464,17 @@ export async function prepareLsaBatch(db, env, { force = false, manual = false }
     }
 
     try {
+      const experimentAssignment = await resolveExperimentAssignment(db, company.id);
       const generated = await generateFullSequenceWithAi({
         settings,
         company,
         contact,
         systemInstructions: settings.ai_system_instructions || '',
-        emailTemplate: settings.ai_email_template || '',
+        emailTemplate: experimentAssignment?.body_template || settings.ai_email_template || '',
         senderName: account.from_name || 'Co-Ventech Team',
-        promptConfig,
+        promptConfig: buildExperimentPromptConfig(settings, experimentAssignment),
       });
+      applyExperimentVariant(generated, experimentAssignment);
       await saveGeneratedSequence(db, {
         company,
         contact,
@@ -360,6 +482,7 @@ export async function prepareLsaBatch(db, env, { force = false, manual = false }
         channels: ['EMAIL'],
         steps: ['INITIAL'],
         senderAccountId: account.id,
+        experimentAssignment,
       });
       const queued = await queueEmailSequence(db, env, contact.id);
       if (queued?.error) {

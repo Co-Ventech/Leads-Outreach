@@ -10,6 +10,27 @@ import {
   resolveTimezone,
 } from '../utils/schedule.js';
 
+/** Delivery Status Notification / bounce detection for inbound mail. */
+export function isBounceNotification({ from_email, subject, body } = {}) {
+  const from = String(from_email || '').toLowerCase().trim();
+  const local = from.split('@')[0];
+  const subjectText = String(subject || '');
+  const bodyText = String(body || '').slice(0, 4000);
+  const daemonSender =
+    /^(mailer-daemon|postmaster|mail-daemon|no-?reply)$/.test(local) ||
+    from.includes('mailer-daemon') ||
+    from.includes('postmaster');
+  const dsnSubject =
+    /delivery status notification|undeliverable|mail delivery failed|delivery failure|returned mail|failure notice|delivery has failed/i.test(
+      subjectText
+    );
+  const dsnBody =
+    /action:\s*failed|status:\s*5\.\d+\.\d+|diagnostic-code:\s*smtp|address not found|couldn'?t be found|recipient address rejected|user unknown/i.test(
+      bodyText
+    );
+  return (daemonSender && (dsnSubject || dsnBody)) || (dsnSubject && dsnBody);
+}
+
 export function createInternalRouter() {
   const app = new Hono();
 
@@ -177,6 +198,9 @@ export function createInternalRouter() {
          AND (m.sender_account_id IS NULL OR EXISTS (
            SELECT 1 FROM sender_accounts sa WHERE sa.id = m.sender_account_id AND sa.active = 1
          ))
+         AND (m.experiment_id IS NULL OR NOT EXISTS (
+           SELECT 1 FROM experiments e WHERE e.id = m.experiment_id AND e.status = 'paused'
+         ))
          AND (m.scheduled_send_at IS NULL OR m.scheduled_send_at <= ?)
        ORDER BY m.scheduled_send_at ASC
        LIMIT ?`
@@ -304,6 +328,16 @@ export function createInternalRouter() {
       return c.json({ error: 'Message is no longer eligible for dispatch confirmation' }, 409);
     }
 
+    if (existing.experiment_id && existing.step === 'INITIAL') {
+      await c.env.DB.prepare(
+        `UPDATE experiment_assignments
+         SET initial_send_status = 'SENT', initial_sent_at = ?
+         WHERE experiment_id = ? AND lead_id = ?`
+      )
+        .bind(sentAt, existing.experiment_id, existing.company_id)
+        .run();
+    }
+
     // Re-anchor pending follow-ups to the real INITIAL send time so a cap delay
     // does not shift the +7/+14/+21 day cadence.
     if (existing.step === 'INITIAL' && existing.channel === 'EMAIL') {
@@ -422,13 +456,14 @@ export function createInternalRouter() {
 
     const now = body.received_at || new Date().toISOString();
     const replyId = crypto.randomUUID();
+    const isBounce = isBounceNotification(body);
 
     try {
       await c.env.DB.prepare(
         `INSERT INTO messages (
           id, company_id, contact_id, cycle_number, channel, direction, step, status,
-          subject, body, smtp_message_id, replied_at, created_at, sender_account_id
-        ) VALUES (?, ?, ?, ?, 'EMAIL', 'INBOUND', 'REPLY', 'REPLIED', ?, ?, ?, ?, ?, ?)`
+          subject, body, smtp_message_id, replied_at, created_at, sender_account_id, is_bounce
+        ) VALUES (?, ?, ?, ?, 'EMAIL', 'INBOUND', 'REPLY', 'REPLIED', ?, ?, ?, ?, ?, ?, ?)`
       )
         .bind(
           replyId,
@@ -440,7 +475,8 @@ export function createInternalRouter() {
           inboundMessageId,
           now,
           now,
-          parentMsg.sender_account_id || null
+          parentMsg.sender_account_id || null,
+          isBounce ? 1 : 0
         )
         .run();
     } catch (err) {
@@ -464,47 +500,72 @@ export function createInternalRouter() {
       throw err;
     }
 
-    await c.env.DB.prepare(
-      `UPDATE messages SET status = 'REPLIED', replied_at = ? WHERE id = ?`
-    )
-      .bind(now, parentMsg.id)
-      .run();
+    if (isBounce) {
+      // Bounce: do not count as a reply. Revert the outbound to SENT only if no
+      // genuine inbound reply exists for this lead, then park the company.
+      await c.env.DB.prepare(
+        `UPDATE messages SET status = 'SENT', replied_at = NULL
+         WHERE id = ? AND status IN ('SENT', 'OPENED', 'REPLIED')
+           AND NOT EXISTS (
+             SELECT 1 FROM messages r
+             WHERE r.company_id = ? AND r.direction = 'INBOUND' AND COALESCE(r.is_bounce, 0) = 0
+           )`
+      )
+        .bind(parentMsg.id, parentMsg.company_id)
+        .run();
+      await c.env.DB.prepare(
+        `UPDATE companies SET parked_at = COALESCE(parked_at, ?), park_reason = 'BOUNCED' WHERE id = ?`
+      )
+        .bind(now, parentMsg.company_id)
+        .run();
+    } else {
+      await c.env.DB.prepare(
+        `UPDATE messages SET status = 'REPLIED', replied_at = ? WHERE id = ?`
+      )
+        .bind(now, parentMsg.id)
+        .run();
+    }
 
-    // A reply or opt-out stops the rest of the scheduled sequence.
+    // A reply/bounce stops the rest of the sequence, including ungenerated
+    // DRAFT follow-up slots that would otherwise be picked up later.
     await c.env.DB.prepare(
       `UPDATE messages SET cancelled_at = ?
        WHERE contact_id = ? AND channel = 'EMAIL' AND direction = 'OUTBOUND'
-         AND status = 'QUEUED' AND cancelled_at IS NULL`
+         AND step IN ('FU_3D', 'FU_7D', 'FU_14D', 'FU_21D')
+         AND status IN ('DRAFT', 'QUEUED') AND cancelled_at IS NULL`
     )
       .bind(now, parentMsg.contact_id)
       .run();
 
-    await c.env.DB.prepare(
-      `INSERT INTO message_events (id, message_id, event_type, raw_payload, created_at)
-       VALUES (?, ?, 'REPLIED', ?, ?)`
-    )
-      .bind(
-        crypto.randomUUID(),
-        parentMsg.id,
-        JSON.stringify({ from: body.from_email, in_reply_to: body.in_reply_to, reply_id: replyId }),
-        now
+    if (!isBounce) {
+      await c.env.DB.prepare(
+        `INSERT INTO message_events (id, message_id, event_type, raw_payload, created_at)
+         VALUES (?, ?, 'REPLIED', ?, ?)`
       )
-      .run();
+        .bind(
+          crypto.randomUUID(),
+          parentMsg.id,
+          JSON.stringify({ from: body.from_email, in_reply_to: body.in_reply_to, reply_id: replyId }),
+          now
+        )
+        .run();
 
-    // Fire-and-forget Slack notification. A Slack failure must never fail the
-    // reply ingest, so it is enqueued (durable, retried by the queue consumer).
-    const notification = queueSlackReplyNotification(c.env, { replyId }).catch((err) => {
-      console.error('[Slack] enqueue error:', err.message);
-    });
-    try {
-      c.executionCtx.waitUntil(notification);
-    } catch {
-      await notification;
+      // Fire-and-forget Slack notification. A Slack failure must never fail the
+      // reply ingest, so it is enqueued (durable, retried by the queue consumer).
+      const notification = queueSlackReplyNotification(c.env, { replyId }).catch((err) => {
+        console.error('[Slack] enqueue error:', err.message);
+      });
+      try {
+        c.executionCtx.waitUntil(notification);
+      } catch {
+        await notification;
+      }
     }
 
     return c.json({
       ok: true,
       matched: true,
+      bounced: isBounce,
       parent_message_id: parentMsg.id,
       reply_message_id: replyId,
     });

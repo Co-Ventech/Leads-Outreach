@@ -9,6 +9,7 @@ import { CheckCircle2, AlertTriangle, Loader2, X } from 'lucide-react';
 import { ImportWizardModal, SkippedDuplicatesList } from './components/ImportWizardModal.jsx';
 import { SettingsPage } from './components/SettingsPage.jsx';
 import { HealthPage } from './components/HealthPage.jsx';
+import { ExperimentsPage } from './components/ExperimentsPage.jsx';
 import { NotificationsModal } from './components/NotificationsModal.jsx';
 import { NewCompanyModal, StagePromptModal } from './components/StagePromptModal.jsx';
 import { LsaLeadsPage } from './components/LsaLeadsPage.jsx';
@@ -443,6 +444,8 @@ export default function App() {
           />
         ) : activeNav === 'health' ? (
           <HealthPage onBack={() => handleNavigate('lsa')} />
+        ) : activeNav === 'experiments' ? (
+          <ExperimentsPage onBack={() => handleNavigate('lsa')} />
         ) : null}
       </div>
 

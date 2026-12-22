@@ -1,7 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_EMAIL_TEMPLATE, DEFAULT_STEP_TEMPLATES } from '../utils/gemini.js';
+import {
+  DEFAULT_EMAIL_TEMPLATE,
+  DEFAULT_STEP_TEMPLATES,
+  DEFAULT_VARIANT_B_BODY,
+  DEFAULT_VARIANT_B_SUBJECT,
+  DEFAULT_VARIANT_C_BODY,
+  DEFAULT_VARIANT_C_SUBJECT,
+} from '../utils/gemini.js';
 
 const DEFAULT_SETTINGS = {
   ai_provider: 'auto',
@@ -18,6 +25,13 @@ const DEFAULT_SETTINGS = {
   ai_template_fu_7d: DEFAULT_STEP_TEMPLATES.FU_7D,
   ai_template_fu_14d: DEFAULT_STEP_TEMPLATES.FU_14D,
   ai_template_fu_21d: DEFAULT_STEP_TEMPLATES.FU_21D,
+  ab_variant_a_subject: '',
+  ab_variant_a_body: '',
+  ab_variant_b_subject: DEFAULT_VARIANT_B_SUBJECT,
+  ab_variant_b_body: DEFAULT_VARIANT_B_BODY,
+  ab_variant_c_subject: DEFAULT_VARIANT_C_SUBJECT,
+  ab_variant_c_body: DEFAULT_VARIANT_C_BODY,
+  ab_daily_per_variant: '10',
   email_sender_name: '',
   send_hour_local: '11',
   send_minute_local: '0',
@@ -258,6 +272,80 @@ export function createLocalD1(DatabaseCtor, dbPath = ':memory:') {
     updated_at TEXT NOT NULL DEFAULT (datetime('now')),
     sent_at TEXT
   );`);
+
+  const companyCols2 = sqlite.prepare('PRAGMA table_info(companies)').all().map((c) => c.name);
+  if (!companyCols2.includes('lead_type')) {
+    sqlite.exec("ALTER TABLE companies ADD COLUMN lead_type TEXT NOT NULL DEFAULT 'GENERAL';");
+    sqlite.exec(`UPDATE companies SET lead_type = 'LSA'
+      WHERE lead_source = 'LSA' OR COALESCE(is_flat_lead, 0) = 1;`);
+  }
+  sqlite.exec('CREATE INDEX IF NOT EXISTS idx_companies_lead_type ON companies(lead_type);');
+
+  sqlite.exec(`CREATE TABLE IF NOT EXISTS experiments (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    lead_type TEXT NOT NULL DEFAULT 'LSA',
+    scope TEXT NOT NULL DEFAULT 'initial',
+    status TEXT NOT NULL DEFAULT 'draft',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    started_at TEXT,
+    paused_at TEXT,
+    completed_at TEXT
+  );`);
+
+  sqlite.exec(`CREATE TABLE IF NOT EXISTS experiment_variants (
+    id TEXT PRIMARY KEY,
+    experiment_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    label TEXT NOT NULL,
+    template_version TEXT NOT NULL,
+    subject_template TEXT NOT NULL,
+    body_template TEXT NOT NULL,
+    allocation_pct INTEGER NOT NULL DEFAULT 33,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(experiment_id, name)
+  );`);
+
+  sqlite.exec(`CREATE TABLE IF NOT EXISTS experiment_assignments (
+    id TEXT PRIMARY KEY,
+    experiment_id TEXT NOT NULL,
+    lead_id TEXT NOT NULL,
+    variant_id TEXT NOT NULL,
+    assigned_at TEXT NOT NULL DEFAULT (datetime('now')),
+    generation_status TEXT NOT NULL DEFAULT 'PENDING',
+    initial_send_status TEXT NOT NULL DEFAULT 'PENDING',
+    initial_message_id TEXT,
+    initial_sent_at TEXT,
+    UNIQUE(experiment_id, lead_id)
+  );`);
+  sqlite.exec('CREATE INDEX IF NOT EXISTS idx_exp_assignments_exp_var ON experiment_assignments(experiment_id, variant_id);');
+  sqlite.exec('CREATE INDEX IF NOT EXISTS idx_exp_assignments_lead ON experiment_assignments(lead_id);');
+
+  const msgCols2 = sqlite.prepare('PRAGMA table_info(messages)').all().map((c) => c.name);
+  if (!msgCols2.includes('experiment_id')) {
+    sqlite.exec('ALTER TABLE messages ADD COLUMN experiment_id TEXT;');
+  }
+  if (!msgCols2.includes('variant_id')) {
+    sqlite.exec('ALTER TABLE messages ADD COLUMN variant_id TEXT;');
+  }
+  if (!msgCols2.includes('template_version')) {
+    sqlite.exec('ALTER TABLE messages ADD COLUMN template_version TEXT;');
+  }
+  sqlite.exec('CREATE INDEX IF NOT EXISTS idx_messages_experiment ON messages(experiment_id, variant_id);');
+
+  // Migration 0013: bounce detection and lead parking.
+  const companyCols3 = sqlite.prepare('PRAGMA table_info(companies)').all().map((c) => c.name);
+  if (!companyCols3.includes('parked_at')) {
+    sqlite.exec('ALTER TABLE companies ADD COLUMN parked_at TEXT;');
+  }
+  if (!companyCols3.includes('park_reason')) {
+    sqlite.exec('ALTER TABLE companies ADD COLUMN park_reason TEXT;');
+  }
+  const msgCols3 = sqlite.prepare('PRAGMA table_info(messages)').all().map((c) => c.name);
+  if (!msgCols3.includes('is_bounce')) {
+    sqlite.exec('ALTER TABLE messages ADD COLUMN is_bounce INTEGER NOT NULL DEFAULT 0;');
+  }
+  sqlite.exec('CREATE INDEX IF NOT EXISTS idx_messages_inbound_bounce ON messages(company_id, direction, is_bounce, created_at);');
 
   return {
     _sqlite: sqlite,

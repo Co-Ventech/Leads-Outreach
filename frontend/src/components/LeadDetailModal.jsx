@@ -105,14 +105,24 @@ function MessageCard({ message, accountLabel }) {
     <div className={`rounded-xl border p-4 ${inbound ? 'border-violet-500/30 bg-violet-500/5' : 'border-white/5 bg-zinc-800/40'}`}>
       <div className="flex flex-wrap items-center gap-2 text-[11px]">
         <span className="font-semibold text-zinc-200">
-          {STEP_LABELS[message.step] || message.step}
+          {message.is_bounce ? 'Bounce notice' : STEP_LABELS[message.step] || message.step}
         </span>
+        {message.is_bounce ? (
+          <span className="rounded-full border border-rose-500/40 bg-rose-500/10 px-2 py-0.5 text-rose-300">
+            Not a reply
+          </span>
+        ) : null}
         <span className="rounded-full border border-white/10 bg-zinc-900 px-2 py-0.5 text-zinc-400">
           {STATUS_LABELS[message.status] || message.status}
         </span>
         {message.channel && (
           <span className="rounded-full border border-white/10 bg-zinc-900 px-2 py-0.5 text-zinc-400">
             {message.channel}
+          </span>
+        )}
+        {message.variant_name && (
+          <span className="rounded-full border border-sky-500/40 bg-sky-500/10 px-2 py-0.5 text-sky-300">
+            Version {message.variant_name}
           </span>
         )}
         {accountLabel && (
